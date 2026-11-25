@@ -431,7 +431,7 @@ export default function LoginScreen() {
                     Chưa có tài khoản?{' '}
                   </Text>
                   <Pressable
-                    onPress={() => router.push('/auth/register')}
+                    onPress={() => router.push('/auth/legal' as never)}
                     hitSlop={8}
                     accessibilityRole="link"
                     accessibilityLabel="Tạo tài khoản mới"

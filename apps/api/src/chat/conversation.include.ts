@@ -27,15 +27,27 @@ export function participantPairWhere(pair: { ownerId: string; renterId: string }
   } satisfies Prisma.RentalRequestWhereInput;
 }
 
+export function directParticipantWhere(pair: [string, string]) {
+  return {
+    rentalId: null,
+    AND: [
+      { members: { every: { userId: { in: pair } } } },
+      { members: { some: { userId: pair[0] } } },
+      { members: { some: { userId: pair[1] } } },
+    ],
+  } satisfies Prisma.ConversationWhereInput;
+}
+
 type Conversation = Prisma.ConversationGetPayload<{ include: typeof conversationInclude }>;
 
 // Keep old thread IDs and messages usable, but expose a single inbox per pair.
 export function groupConversations(conversations: Conversation[]) {
   const groups = new Map<string, Conversation[]>();
   for (const conversation of conversations) {
+    const directPair = [...new Set(conversation.members.map((member) => member.userId))].sort();
     const key = conversation.rental
       ? JSON.stringify([conversation.rental.ownerId, conversation.rental.renterId].sort())
-      : `direct:${conversation.id}`;
+      : `direct:${conversation.directKey ?? (directPair.length === 2 ? JSON.stringify(directPair) : conversation.id)}`;
     groups.set(key, [...(groups.get(key) ?? []), conversation]);
   }
   return [...groups.values()].map((threads) => {

@@ -134,12 +134,42 @@ describe('ChatService', () => {
   });
 
   it('restricts direct history to members and the selected conversation', async () => {
-    prisma.conversation.findUnique.mockResolvedValue({ ...conversation, rental: null, rentalId: null });
+    const direct = { ...conversation, rental: null, rentalId: null };
+    prisma.conversation.findUnique.mockResolvedValue(direct);
+    prisma.conversation.findMany.mockResolvedValue([direct]);
     prisma.message.findMany.mockResolvedValue([]);
     await expect(service.listMessages('conversation-1', renterUser)).resolves.toEqual([]);
-    expect(prisma.message.findMany).toHaveBeenCalledWith(expect.objectContaining({ where: { conversationId: 'conversation-1' } }));
+    expect(prisma.message.findMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: { conversation: expect.objectContaining({ rentalId: null, AND: expect.any(Array) }) },
+    }));
     await expect(service.listMessages('conversation-1', { ...renterUser, id: 'stranger' }))
       .rejects.toBeInstanceOf(ForbiddenException);
+  });
+
+  it('merges legacy consultation threads for the same pair', async () => {
+    const legacy = {
+      ...conversation,
+      id: 'legacy-direct',
+      rentalId: null,
+      rental: null,
+      directKey: null,
+      createdAt: new Date('2026-01-01'),
+      messages: [{ id: 'old-message', createdAt: new Date('2026-01-02') }],
+    };
+    const current = {
+      ...legacy,
+      id: 'current-direct',
+      directKey: JSON.stringify(['owner-1', 'user-1']),
+      createdAt: new Date('2026-02-01'),
+      messages: [{ id: 'new-message', createdAt: new Date('2026-02-02') }],
+    };
+    prisma.conversation.findMany.mockResolvedValue([current, legacy]);
+
+    const result = await service.listMine(renterUser, {});
+
+    expect(result).toHaveLength(1);
+    expect(result[0].id).toBe('legacy-direct');
+    expect(result[0].messages.map((message) => message.id)).toEqual(['old-message', 'new-message']);
   });
 
   it('does not let an unrelated user create or reuse a rental conversation', async () => {

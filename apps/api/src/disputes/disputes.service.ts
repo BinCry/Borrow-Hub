@@ -240,7 +240,12 @@ export class DisputesService implements OnModuleInit, OnModuleDestroy {
       throw new ServiceUnavailableException('GEMINI_API_KEY is not configured on the API server');
     }
 
-    const model = this.configService.get<string>('GEMINI_VISION_MODEL') ?? 'gemini-3.8-flash';
+    const configuredModel = this.configService.get<string>('GEMINI_VISION_MODEL') ?? 'gemini-3.8-flash';
+    const models = [...new Set([
+      configuredModel,
+      'gemini-3.6-flash',
+      'gemini-3.5-flash-lite',
+    ])];
     const prompt = [
       'Bạn là AI hỗ trợ phân tích tranh chấp tài sản cho nền tảng cho thuê.',
       'Ảnh 1 là ảnh sản phẩm do chủ đăng trong bài, ảnh 2 là ảnh bằng chứng sau khi thuê. Ảnh bài đăng không chứng minh chắc tình trạng lúc bàn giao.',
@@ -258,69 +263,97 @@ export class DisputesService implements OnModuleInit, OnModuleDestroy {
         },
       })),
     ];
-    const response = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`,
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          contents: [{ role: 'user', parts }],
-          generationConfig: {
-            responseMimeType: 'application/json',
-            responseSchema: {
-              type: 'OBJECT',
-              properties: {
-                damaged: { type: 'BOOLEAN' },
-                confidence: { type: 'NUMBER' },
-                severity: { type: 'STRING', enum: ['NONE', 'LOW', 'MEDIUM', 'HIGH'] },
-                summary: { type: 'STRING' },
-                findings: {
-                  type: 'ARRAY',
-                  items: {
+    let lastError = 'Gemini did not return an analysis';
+    for (const model of models) {
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        let response: Response;
+        try {
+          response = await fetch(
+            `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`,
+            {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              signal: AbortSignal.timeout(30_000),
+              body: JSON.stringify({
+                contents: [{ role: 'user', parts }],
+                generationConfig: {
+                  responseMimeType: 'application/json',
+                  responseSchema: {
                     type: 'OBJECT',
                     properties: {
-                      area: { type: 'STRING' },
-                      issue: { type: 'STRING' },
+                      damaged: { type: 'BOOLEAN' },
                       confidence: { type: 'NUMBER' },
+                      severity: { type: 'STRING', enum: ['NONE', 'LOW', 'MEDIUM', 'HIGH'] },
+                      summary: { type: 'STRING' },
+                      findings: {
+                        type: 'ARRAY',
+                        items: {
+                          type: 'OBJECT',
+                          properties: {
+                            area: { type: 'STRING' },
+                            issue: { type: 'STRING' },
+                            confidence: { type: 'NUMBER' },
+                          },
+                          required: ['area', 'issue', 'confidence'],
+                        },
+                      },
+                      recommendedAction: { type: 'STRING' },
+                      suggestedCompensation: { type: 'INTEGER' },
+                      limitations: { type: 'ARRAY', items: { type: 'STRING' } },
                     },
-                    required: ['area', 'issue', 'confidence'],
+                    required: [
+                      'damaged',
+                      'confidence',
+                      'severity',
+                      'summary',
+                      'findings',
+                      'recommendedAction',
+                      'suggestedCompensation',
+                      'limitations',
+                    ],
                   },
                 },
-                recommendedAction: { type: 'STRING' },
-                suggestedCompensation: { type: 'INTEGER' },
-                limitations: { type: 'ARRAY', items: { type: 'STRING' } },
-              },
-              required: [
-                'damaged',
-                'confidence',
-                'severity',
-                'summary',
-                'findings',
-                'recommendedAction',
-                'suggestedCompensation',
-                'limitations',
-              ],
+              }),
             },
-          },
-        }),
-      },
-    );
-    const payload = (await response.json()) as {
-      candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
-      error?: { message?: string };
-    };
-    const outputText = payload.candidates?.[0]?.content?.parts?.find((part) => part.text)?.text;
-    if (!response.ok || !outputText) {
-      throw new ServiceUnavailableException(
-        payload.error?.message ?? 'Gemini did not return an analysis',
-      );
+          );
+        } catch {
+          lastError = 'Không thể kết nối tới dịch vụ Gemini';
+          if (attempt === 0) {
+            await new Promise((resolve) => setTimeout(resolve, 2_500));
+            continue;
+          }
+          break;
+        }
+
+        const payload = (await response.json()) as {
+          candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+          error?: { message?: string };
+        };
+        const outputText = payload.candidates?.[0]?.content?.parts?.find((part) => part.text)?.text;
+        if (response.ok && outputText) {
+          try {
+            return { model, provider: 'gemini', ...JSON.parse(outputText) };
+          } catch {
+            throw new ServiceUnavailableException('Gemini returned an invalid analysis');
+          }
+        }
+
+        lastError = payload.error?.message ?? `Gemini model ${model} did not return an analysis`;
+        const canFallback = [404, 429, 500, 502, 503, 504].includes(response.status);
+        const canRetry = [429, 500, 502, 503, 504].includes(response.status) && attempt === 0;
+        if (canRetry) {
+          this.logger.warn(`Gemini model ${model} unavailable (${response.status}); retrying in 2.5s`);
+          await new Promise((resolve) => setTimeout(resolve, 2_500));
+          continue;
+        }
+        if (canFallback) {
+          this.logger.warn(`Gemini model ${model} unavailable (${response.status}); trying a fallback model`);
+        }
+        break;
+      }
     }
 
-    try {
-      return { model, provider: 'gemini', ...JSON.parse(outputText) };
-    } catch {
-      throw new ServiceUnavailableException('Gemini returned an invalid analysis');
-    }
+    throw new ServiceUnavailableException(lastError);
   }
 
   private async analyzeDamageImagesWithGroq(
@@ -555,6 +588,7 @@ export class DisputesService implements OnModuleInit, OnModuleDestroy {
 
   listMine(currentUser: AuthenticatedUser, query: DisputeQueryDto) {
     const where: Prisma.DisputeWhereInput = {
+      hiddenAt: null,
       ...(query.status ? { status: query.status } : {}),
       ...this.buildScopeFilter(currentUser, query.role),
     };
@@ -568,10 +602,47 @@ export class DisputesService implements OnModuleInit, OnModuleDestroy {
 
   listForStaff(query: DisputeQueryDto) {
     return this.prisma.dispute.findMany({
-      where: query.status ? { status: query.status } : undefined,
+      where: {
+        hiddenAt: null,
+        ...(query.status ? { status: query.status } : {}),
+      },
       include: this.disputeInclude(),
       orderBy: [{ createdAt: 'desc' }],
     });
+  }
+
+  async hide(disputeId: string, currentUser: AuthenticatedUser) {
+    this.assertDisputeManager(currentUser);
+    const dispute = await this.prisma.dispute.findUnique({
+      where: { id: disputeId },
+      select: {
+        id: true,
+        hiddenAt: true,
+        rental: { select: { ownerId: true, renterId: true } },
+      },
+    });
+    if (!dispute) throw new NotFoundException('Dispute not found');
+    if (dispute.hiddenAt) return { id: dispute.id, hiddenAt: dispute.hiddenAt };
+
+    const hiddenAt = new Date();
+    const updated = await this.prisma.dispute.update({
+      where: { id: disputeId },
+      data: { hiddenAt },
+      select: { id: true, hiddenAt: true },
+    });
+    await this.auditService.create({
+      actorId: currentUser.id,
+      action: 'dispute.hide',
+      entityType: 'dispute',
+      entityId: disputeId,
+      beforeData: { hiddenAt: null },
+      afterData: { hiddenAt },
+    });
+    await this.recalculateParticipantsTrustScore(
+      dispute.rental.ownerId,
+      dispute.rental.renterId,
+    );
+    return updated;
   }
 
   async getById(disputeId: string, currentUser: AuthenticatedUser) {
@@ -665,7 +736,11 @@ export class DisputesService implements OnModuleInit, OnModuleDestroy {
     this.isProcessingAnalyses = true;
     try {
       const disputes = await this.prisma.dispute.findMany({
-        where: { reason: 'RETURN_ISSUE', status: { in: ACTIVE_DISPUTE_STATUSES } },
+        where: {
+          hiddenAt: null,
+          reason: 'RETURN_ISSUE',
+          status: { in: ACTIVE_DISPUTE_STATUSES },
+        },
         include: this.disputeInclude(),
         orderBy: { createdAt: 'desc' },
         take: 50,
@@ -1098,6 +1173,10 @@ export class DisputesService implements OnModuleInit, OnModuleDestroy {
     });
 
     if (!dispute) {
+      throw new NotFoundException('Dispute not found');
+    }
+
+    if (dispute.hiddenAt) {
       throw new NotFoundException('Dispute not found');
     }
 

@@ -6,7 +6,9 @@ import {
   Patch,
   Post,
   Query,
+  Res,
 } from '@nestjs/common';
+import type { Response } from 'express';
 import { CurrentUser } from '../common/decorators/current-user.decorator';
 import type { AuthenticatedUser } from '../common/interfaces/authenticated-request.interface';
 import {
@@ -52,6 +54,25 @@ export class RentalsController {
     @CurrentUser() currentUser: AuthenticatedUser,
   ) {
     return this.rentalsService.getById(rentalId, currentUser);
+  }
+
+  @Get(':rentalId/contract.pdf')
+  async downloadContractPdf(
+    @Param('rentalId') rentalId: string,
+    @CurrentUser() currentUser: AuthenticatedUser,
+    @Res() response: Response,
+  ) {
+    const { buffer, fileName } = await this.rentalsService.renderContractPdf(
+      rentalId,
+      currentUser,
+    );
+    response.set({
+      'Content-Type': 'application/pdf',
+      'Content-Disposition': `inline; filename="${fileName}"`,
+      'Content-Length': String(buffer.length),
+      'Cache-Control': 'private, no-store',
+    });
+    response.send(buffer);
   }
 
   @Get(':rentalId/payment-intent')

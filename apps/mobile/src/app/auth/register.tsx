@@ -1,7 +1,7 @@
 import { zodResolver } from '@hookform/resolvers/zod';
 import { Image } from 'expo-image';
 import { LinearGradient } from 'expo-linear-gradient';
-import { useRouter } from 'expo-router';
+import { useLocalSearchParams, useRouter } from 'expo-router';
 import {
   AlertCircle,
   ArrowLeft,
@@ -17,6 +17,7 @@ import { useState } from 'react';
 import { Controller, useForm } from 'react-hook-form';
 import {
   ActivityIndicator,
+  Alert,
   KeyboardAvoidingView,
   Platform,
   Pressable,
@@ -92,6 +93,7 @@ function getApiErrorMessage(error: unknown, fallback: string) {
 
 export default function RegisterScreen() {
   const router = useRouter();
+  const { legalVersion } = useLocalSearchParams<{ legalVersion?: string }>();
   const setAuth = useAuthStore((state) => state.setAuth);
   const { width } = useWindowDimensions();
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -113,7 +115,7 @@ export default function RegisterScreen() {
     },
   });
 
-  const onSubmit = async (data: RegisterForm) => {
+  const registerAccount = async (data: RegisterForm) => {
     setIsSubmitting(true);
     setSubmitError(null);
 
@@ -140,6 +142,25 @@ export default function RegisterScreen() {
     } finally {
       setIsSubmitting(false);
     }
+  };
+
+  const onSubmit = (data: RegisterForm) => {
+    if (legalVersion === '1.0') {
+      void registerAccount(data);
+      return;
+    }
+
+    Alert.alert(
+      'Xác nhận tạo tài khoản',
+      'Bằng việc tiếp tục, bạn xác nhận đã được cung cấp và có thể truy cập Điều khoản sử dụng, Quy chế hoạt động và Chính sách quyền riêng tư của RentLoop, đồng thời đồng ý với các nội dung này.',
+      [
+        { text: 'Hủy', style: 'cancel' },
+        {
+          text: 'Đồng ý & tạo tài khoản',
+          onPress: () => void registerAccount(data),
+        },
+      ],
+    );
   };
 
   return (

@@ -10,7 +10,12 @@ import { PrismaService } from '../database/prisma.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { ChatEventsService } from './chat-events.service';
 import { ChatTimelineService } from './chat-timeline.service';
-import { conversationInclude, groupConversations, participantPairWhere } from './conversation.include';
+import {
+  conversationInclude,
+  directParticipantWhere,
+  groupConversations,
+  participantPairWhere,
+} from './conversation.include';
 import { ChatQueryDto, CreateConversationDto, SendMessageDto } from './chat.dto';
 
 const OFF_PLATFORM_WARNING =
@@ -103,11 +108,14 @@ export class ChatService {
       conversationId,
       currentUser,
     );
+    const directPair = conversation.rental ? null : this.directPair(conversation);
 
     const messages = await this.prisma.message.findMany({
       where: conversation.rental
         ? { conversation: { rental: participantPairWhere(conversation.rental) } }
-        : { conversationId: conversation.id },
+        : directPair
+          ? { conversation: directParticipantWhere(directPair) }
+          : { conversationId: conversation.id },
       include: {
         conversation: { select: { rentalId: true } },
         sender: {
@@ -320,7 +328,16 @@ export class ChatService {
       throw new ForbiddenException('You cannot access this conversation');
     }
 
-    if (!conversation.rental) return conversation;
+    if (!conversation.rental) {
+      const pair = this.directPair(conversation);
+      if (!pair) return conversation;
+
+      const threads = await this.prisma.conversation.findMany({
+        where: directParticipantWhere(pair),
+        include: this.conversationInclude(),
+      });
+      return groupConversations(threads)[0] ?? conversation;
+    }
 
     const threads = await this.prisma.conversation.findMany({
       where: { rental: participantPairWhere(conversation.rental) },
@@ -331,6 +348,12 @@ export class ChatService {
 
   private conversationInclude() {
     return conversationInclude;
+  }
+
+  private directPair(conversation: { members: { userId: string }[] }): [string, string] | null {
+    const pair = [...new Set(conversation.members.map((member) => member.userId))].sort();
+    if (pair.length !== 2) return null;
+    return [pair[0], pair[1]];
   }
 
   private async createDirectConversation(currentUser: AuthenticatedUser, recipientId: string) {

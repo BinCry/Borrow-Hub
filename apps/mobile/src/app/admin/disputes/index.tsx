@@ -3,12 +3,14 @@ import {
   AlertTriangle,
   ChevronLeft,
   Clock3,
+  EyeOff,
   RefreshCcw,
   ShieldAlert,
   UserRound,
 } from 'lucide-react-native';
 import {
   ActivityIndicator,
+  Alert,
   FlatList,
   RefreshControl,
   Text,
@@ -16,16 +18,21 @@ import {
   View,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { useQuery } from '@tanstack/react-query';
-import { useState } from 'react';
+import { Swipeable } from 'react-native-gesture-handler';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useEffect, useState } from 'react';
 import { EmptyState } from '../../../components/ui/EmptyState';
 import {
   AdminDispute,
   AdminDisputeStatus,
   AdminService,
 } from '../../../services/admin/admin.service';
+import { HiddenDisputesService } from '../../../services/admin/hidden-disputes.service';
+import { apiClient } from '../../../services/api/client';
+import { useAuthStore } from '../../../store/authStore';
 import { getStatusLabel } from '../../../utils/status-labels';
 import { colors } from '../../../theme/colors';
+import type { User } from '../../../types/domain';
 
 type DisputeFilter = AdminDisputeStatus | 'ALL';
 
@@ -61,12 +68,81 @@ function formatDate(value?: string | null) {
 
 export default function AdminDisputesScreen() {
   const router = useRouter();
+  const queryClient = useQueryClient();
+  const isAuthenticated = useAuthStore((state) => state.isAuthenticated);
   const [filter, setFilter] = useState<DisputeFilter>('ALL');
+  const [hiddenDisputeIds, setHiddenDisputeIds] = useState<string[] | null>(null);
   const queryStatus = filter === 'ALL' ? undefined : filter;
+  const meQuery = useQuery({
+    queryKey: ['me'],
+    queryFn: async () => (await apiClient.get<User>('/auth/me')).data,
+    enabled: isAuthenticated,
+  });
   const disputesQuery = useQuery({
     queryKey: ['admin', 'disputes', filter],
     queryFn: () => AdminService.listDisputes(queryStatus),
+    enabled: isAuthenticated,
   });
+
+  useEffect(() => {
+    if (!isAuthenticated || meQuery.isError) {
+      setHiddenDisputeIds([]);
+      return;
+    }
+    if (!meQuery.data?.id) {
+      setHiddenDisputeIds(null);
+      return;
+    }
+
+    let cancelled = false;
+    void HiddenDisputesService.list(meQuery.data.id)
+      .then((ids) => {
+        if (!cancelled) setHiddenDisputeIds(ids);
+      })
+      .catch(() => {
+        if (!cancelled) setHiddenDisputeIds([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [isAuthenticated, meQuery.data?.id, meQuery.isError]);
+
+  const hideMutation = useMutation({
+    mutationFn: (disputeId: string) => AdminService.hideDispute(disputeId),
+    onSuccess: (_, disputeId) => {
+      if (!meQuery.data?.id) return;
+      void HiddenDisputesService.hide(meQuery.data.id, disputeId)
+        .then((ids) => {
+          setHiddenDisputeIds(ids);
+          queryClient.setQueryData(['hidden-disputes', meQuery.data!.id], ids);
+        });
+      void queryClient.invalidateQueries({ queryKey: ['admin', 'disputes'] });
+      void queryClient.invalidateQueries({ queryKey: ['admin', 'dashboard'] });
+      void queryClient.invalidateQueries({ queryKey: ['admin', 'queue-counts'] });
+    },
+    onError: () => {
+      Alert.alert('Không thể ẩn tranh chấp', 'Vui lòng thử lại sau.');
+    },
+  });
+
+  const confirmHide = (disputeId: string) => {
+    if (!meQuery.data?.id) return;
+    Alert.alert(
+      'Ẩn tranh chấp?',
+      'Tranh chấp sẽ được ẩn khỏi admin và cả hai người liên quan. Dữ liệu và lịch sử trên server vẫn được giữ nguyên.',
+      [
+        { text: 'Hủy', style: 'cancel' },
+        {
+          text: 'Ẩn',
+          onPress: () => hideMutation.mutate(disputeId),
+        },
+      ],
+    );
+  };
+
+  const visibleDisputes = (disputesQuery.data ?? []).filter(
+    (dispute) => !hiddenDisputeIds?.includes(dispute.id),
+  );
 
   return (
     <SafeAreaView className="flex-1 bg-background" edges={['top']}>
@@ -106,7 +182,7 @@ export default function AdminDisputesScreen() {
         />
       </View>
 
-      {disputesQuery.isLoading ? (
+      {disputesQuery.isLoading || meQuery.isLoading || hiddenDisputeIds === null ? (
         <View className="flex-1 items-center justify-center">
           <ActivityIndicator size="large" color={colors.primary.DEFAULT} />
         </View>
@@ -119,7 +195,7 @@ export default function AdminDisputesScreen() {
         />
       ) : (
         <FlatList
-          data={disputesQuery.data ?? []}
+          data={visibleDisputes}
           keyExtractor={(item) => item.id}
           contentContainerStyle={{ padding: 16, paddingBottom: 32 }}
           refreshControl={
@@ -130,7 +206,7 @@ export default function AdminDisputesScreen() {
           }
           ListHeaderComponent={
             <Text className="mb-3 text-sm font-bold text-text-secondary">
-              {disputesQuery.data?.length ?? 0} tranh chấp
+              {visibleDisputes.length} tranh chấp
             </Text>
           }
           ListEmptyComponent={
@@ -145,6 +221,7 @@ export default function AdminDisputesScreen() {
             <DisputeCard
               dispute={item}
               onPress={() => router.push(`/admin/disputes/${item.id}` as any)}
+              onHide={() => confirmHide(item.id)}
             />
           )}
         />
@@ -180,38 +257,61 @@ function FilterButton({
   );
 }
 
-function DisputeCard({ dispute, onPress }: { dispute: AdminDispute; onPress: () => void }) {
+function DisputeCard({
+  dispute,
+  onPress,
+  onHide,
+}: {
+  dispute: AdminDispute;
+  onPress: () => void;
+  onHide: () => void;
+}) {
   return (
-    <TouchableOpacity className="mb-4 rounded-2xl border border-border bg-surface p-4" onPress={onPress}>
-      <View className="flex-row items-start">
-        <View className="mr-3 h-12 w-12 items-center justify-center rounded-full bg-danger/10">
-          <ShieldAlert size={24} color={colors.danger} />
-        </View>
-        <View className="min-w-0 flex-1">
-          <View className="flex-row items-start justify-between">
-            <View className="min-w-0 flex-1 pr-3">
-              <Text className="text-base font-extrabold text-text-primary" numberOfLines={2}>
-                {dispute.rental.asset.title}
-              </Text>
-              <Text className="mt-1 text-sm text-text-secondary" numberOfLines={2}>
-                {getStatusLabel(dispute.reason)}: {dispute.description}
-              </Text>
+    <Swipeable
+      overshootRight={false}
+      renderRightActions={() => (
+        <TouchableOpacity
+          accessibilityRole="button"
+          accessibilityLabel="Ẩn tranh chấp"
+          className="mb-4 w-24 items-center justify-center rounded-r-2xl bg-surfaceSecondary"
+          onPress={onHide}
+        >
+          <EyeOff size={22} color={colors.text.secondary} />
+          <Text className="mt-1 text-xs font-bold text-text-secondary">Ẩn</Text>
+        </TouchableOpacity>
+      )}
+    >
+      <TouchableOpacity className="mb-4 rounded-2xl border border-border bg-surface p-4" onPress={onPress}>
+        <View className="flex-row items-start">
+          <View className="mr-3 h-12 w-12 items-center justify-center rounded-full bg-danger/10">
+            <ShieldAlert size={24} color={colors.danger} />
+          </View>
+          <View className="min-w-0 flex-1">
+            <View className="flex-row items-start justify-between">
+              <View className="min-w-0 flex-1 pr-3">
+                <Text className="text-base font-extrabold text-text-primary" numberOfLines={2}>
+                  {dispute.rental.asset.title}
+                </Text>
+                <Text className="mt-1 text-sm text-text-secondary" numberOfLines={2}>
+                  {getStatusLabel(dispute.reason)}: {dispute.description}
+                </Text>
+              </View>
+              <StatusBadge status={dispute.status} />
             </View>
-            <StatusBadge status={dispute.status} />
-          </View>
 
-          <View className="mt-4 rounded-xl bg-surface-secondary p-3">
-            <InfoLine icon={UserRound} label="Người mở" value={dispute.openedBy.fullName} />
-            <InfoLine
-              icon={AlertTriangle}
-              label="Hai bên"
-              value={`${dispute.rental.owner.fullName} / ${dispute.rental.renter.fullName}`}
-            />
-            <InfoLine icon={Clock3} label="Tạo lúc" value={formatDate(dispute.createdAt)} />
+            <View className="mt-4 rounded-xl bg-surface-secondary p-3">
+              <InfoLine icon={UserRound} label="Người mở" value={dispute.openedBy.fullName} />
+              <InfoLine
+                icon={AlertTriangle}
+                label="Hai bên"
+                value={`${dispute.rental.owner.fullName} / ${dispute.rental.renter.fullName}`}
+              />
+              <InfoLine icon={Clock3} label="Tạo lúc" value={formatDate(dispute.createdAt)} />
+            </View>
           </View>
         </View>
-      </View>
-    </TouchableOpacity>
+      </TouchableOpacity>
+    </Swipeable>
   );
 }
 

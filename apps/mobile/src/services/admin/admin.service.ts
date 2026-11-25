@@ -540,6 +540,13 @@ export const AdminService = {
     return response.data;
   },
 
+  async hideDispute(disputeId: string) {
+    const response = await apiClient.post<{ id: string; hiddenAt: string }>(
+      `/disputes/${disputeId}/hide`,
+    );
+    return response.data;
+  },
+
   async getDispute(disputeId: string) {
     const response = await apiClient.get<AdminDispute>(`/disputes/${disputeId}`);
     return response.data;

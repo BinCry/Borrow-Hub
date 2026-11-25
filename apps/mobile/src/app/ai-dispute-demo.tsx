@@ -25,6 +25,7 @@ import {
 import { useRouter } from 'expo-router';
 import { colors } from '../theme/colors';
 import { apiClient } from '../services/api/client';
+import { getApiErrorMessage } from '../utils/apiError';
 
 type PickedImage = ImagePicker.ImagePickerAsset;
 type ReviewState = 'idle' | 'analyzing' | 'ready';
@@ -82,13 +83,16 @@ export default function AiDisputeDemoScreen() {
       } as unknown as Blob);
       const response = await apiClient.post<AiAnalysis>('/disputes/ai-analyze', formData, {
         headers: { 'Content-Type': 'multipart/form-data' },
-        timeout: 120_000,
+        timeout: 210_000,
       });
       setAnalysis(response.data);
       setReviewState('ready');
-    } catch (error: any) {
+    } catch (error: unknown) {
       setReviewState('idle');
-      Alert.alert('Không thể phân tích ảnh', error.response?.data?.message ?? 'Kiểm tra OPENAI_API_KEY và kết nối API rồi thử lại.');
+      Alert.alert(
+        'Không thể phân tích ảnh',
+        getApiErrorMessage(error, 'Kiểm tra cấu hình AI và kết nối API rồi thử lại.'),
+      );
     }
   };
 

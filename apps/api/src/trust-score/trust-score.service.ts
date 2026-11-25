@@ -60,6 +60,7 @@ export class TrustScoreService {
       }),
       this.prisma.dispute.count({
         where: {
+          hiddenAt: null,
           status: {
             in: openDisputeStatuses,
           },

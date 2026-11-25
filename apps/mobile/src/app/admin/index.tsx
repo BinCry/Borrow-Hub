@@ -55,7 +55,10 @@ export default function AdminDashboardScreen() {
     queryFn: AdminService.getDashboard,
     enabled: isAdmin(meQuery.data),
   });
-  const queueCounts = useAdminQueueCounts({ enabled: isAdmin(meQuery.data) });
+  const queueCounts = useAdminQueueCounts({
+    enabled: isAdmin(meQuery.data),
+    userId: meQuery.data?.id,
+  });
 
   const refetch = () => {
     void meQuery.refetch();

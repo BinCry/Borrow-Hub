@@ -744,6 +744,7 @@ model Dispute {
   description       String
   status            DisputeStatus     @default(OPEN)
   resolutionSummary String?           @map("resolution_summary")
+  hiddenAt         DateTime?           @map("hidden_at")
   createdAt         DateTime          @default(now()) @map("created_at")
   updatedAt         DateTime          @updatedAt @map("updated_at")
   resolvedAt        DateTime?         @map("resolved_at")
@@ -758,6 +759,7 @@ model Dispute {
   @@index([openedById, status, createdAt])
   @@index([assignedToId, status, createdAt])
   @@index([status, createdAt])
+  @@index([hiddenAt])
   @@map("disputes")
 }
 

@@ -107,6 +107,7 @@ export interface Rental {
     serviceFee: number;
     deliveryFee: number;
     lateFee: number;
+    depositAmount: number;
     totalAmount: number;
   };
   status: RentalStatus;
@@ -126,21 +127,77 @@ export interface RentalContract {
   contentHash: string;
   status: 'PENDING_SIGNATURE' | 'ACTIVE' | 'COMPLETED' | 'CANCELLED';
   snapshot: {
-    owner: { id: string; fullName: string };
-    renter: { id: string; fullName: string };
+    contractCode?: string;
+    version?: number;
+    bookingId?: string;
+    createdAtTimestamp?: string;
+    legalBasis?: string[];
+    owner: {
+      id: string;
+      fullName: string;
+      dateOfBirth?: string | null;
+      email?: string;
+      phone?: string;
+    };
+    renter: {
+      id: string;
+      fullName: string;
+      dateOfBirth?: string | null;
+      email?: string;
+      phone?: string;
+    };
+    platform?: {
+      name: string;
+      role: string;
+      certifiedPartner: boolean;
+    };
     asset: {
       id: string;
       title: string;
       serialNumber?: string | null;
-      pricePerDay: number;
+      estimatedFmv?: number;
+      accessories?: {
+        name: string;
+        quantity: number;
+        description?: string | null;
+      }[];
+      assetPassport?: {
+        id: string;
+        version: number;
+        conditionSnapshot: unknown;
+      } | null;
     };
     rental: {
       startAt: string;
       endAt: string;
+      totalDays?: number;
       rentalFee: number;
-      serviceFee: number;
-      deliveryFee: number;
+      ownerNetEarnings?: number;
+      partnerTaskFee?: number;
+      platformFee?: number;
+      depositAmount?: number;
       totalAmount: number;
+      currency?: string;
+      deliveryMethod?: string | null;
+      routingMode?: string;
+    };
+    chainOfCustody?: {
+      checkpointIds: string[];
+      requiredStages: string[];
+      evidenceCount: number;
+    };
+    riskPolicy?: {
+      naturalWearExcluded: boolean;
+      preExistingDefectsExcluded: boolean;
+      evidenceRequired: boolean;
+      noBetterment: boolean;
+      fairMarketValueForTotalLoss?: number;
+      humanReviewRequired: boolean;
+    };
+    electronicSignature?: {
+      method: string;
+      requiresBothParties: boolean;
+      records: string[];
     };
   };
   signatures: {

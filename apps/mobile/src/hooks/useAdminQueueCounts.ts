@@ -1,8 +1,14 @@
 import { useQuery } from '@tanstack/react-query';
 import { AdminService } from '../services/admin/admin.service';
+import { HiddenDisputesService } from '../services/admin/hidden-disputes.service';
 
-export function useAdminQueueCounts(options: { enabled?: boolean } = {}) {
+export function useAdminQueueCounts(options: { enabled?: boolean; userId?: string } = {}) {
   const enabled = options.enabled ?? true;
+  const hiddenDisputesQuery = useQuery({
+    queryKey: ['hidden-disputes', options.userId],
+    queryFn: () => HiddenDisputesService.list(options.userId!),
+    enabled: enabled && Boolean(options.userId),
+  });
   const pendingKycQuery = useQuery({
     queryKey: ['admin', 'queue-counts', 'kyc', 'PENDING'],
     queryFn: () => AdminService.listKycRequests('PENDING'),
@@ -46,20 +52,26 @@ export function useAdminQueueCounts(options: { enabled?: boolean } = {}) {
         pendingListingsQuery.data?.data.length ??
         0,
       openReports: openReportsQuery.data?.length ?? 0,
-      openDisputes: openDisputesQuery.data?.length ?? 0,
+      openDisputes: hiddenDisputesQuery.isLoading
+        ? 0
+        : (openDisputesQuery.data ?? []).filter(
+            (dispute) => !hiddenDisputesQuery.data?.includes(dispute.id),
+          ).length,
     },
     isRefetching:
       pendingKycQuery.isRefetching ||
       reviewKycQuery.isRefetching ||
       pendingListingsQuery.isRefetching ||
       openReportsQuery.isRefetching ||
-      openDisputesQuery.isRefetching,
+      openDisputesQuery.isRefetching ||
+      hiddenDisputesQuery.isRefetching,
     refetch: () => {
       void pendingKycQuery.refetch();
       void reviewKycQuery.refetch();
       void pendingListingsQuery.refetch();
       void openReportsQuery.refetch();
       void openDisputesQuery.refetch();
+      void hiddenDisputesQuery.refetch();
     },
   };
 }

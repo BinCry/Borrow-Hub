@@ -37,6 +37,7 @@ type ApiRental = {
   serviceFee: number;
   deliveryFee: number;
   lateFee: number;
+  depositAmount: number;
   totalAmount: number;
   currency?: string;
   status: RentalStatus;
@@ -63,6 +64,7 @@ function mapRental(rental: ApiRental): Rental {
       serviceFee: rental.serviceFee,
       deliveryFee: rental.deliveryFee,
       lateFee: rental.lateFee,
+      depositAmount: rental.depositAmount,
       totalAmount: rental.totalAmount,
     },
     status: rental.status,

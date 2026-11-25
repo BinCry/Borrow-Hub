@@ -75,6 +75,20 @@ export class DisputesController {
     return this.disputesService.listForStaff(query);
   }
 
+  @Roles(
+    RoleName.DISPUTE_OFFICER,
+    RoleName.CUSTOMER_SUPPORT,
+    RoleName.ADMIN,
+    RoleName.SUPER_ADMIN,
+  )
+  @Post(':disputeId/hide')
+  hide(
+    @Param('disputeId') disputeId: string,
+    @CurrentUser() currentUser: AuthenticatedUser,
+  ) {
+    return this.disputesService.hide(disputeId, currentUser);
+  }
+
   @Get(':disputeId')
   getById(
     @Param('disputeId') disputeId: string,

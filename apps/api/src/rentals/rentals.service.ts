@@ -35,6 +35,7 @@ import { PrismaService } from '../database/prisma.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { RiskService } from '../risk/risk.service';
 import { TrustScoreService } from '../trust-score/trust-score.service';
+import { ContractPdfService } from './contract-pdf.service';
 import {
   ApproveRentalDto,
   CancelRentalDto,
@@ -237,6 +238,32 @@ export class RentalsService {
   async getById(rentalId: string, currentUser: AuthenticatedUser) {
     const rental = await this.findAccessibleRental(rentalId, currentUser);
     return rental;
+  }
+
+  async renderContractPdf(
+    rentalId: string,
+    currentUser: AuthenticatedUser,
+  ) {
+    const rental = await this.findAccessibleRental(rentalId, currentUser);
+    if (!rental.contract) {
+      throw new ConflictException('Rental contract has not been generated');
+    }
+
+    const buffer = await new ContractPdfService().render({
+      contractNumber: rental.contract.contractNumber,
+      version: rental.contract.version,
+      status: rental.contract.status,
+      contentHash: rental.contract.contentHash,
+      createdAt: rental.contract.createdAt,
+      activatedAt: rental.contract.activatedAt,
+      snapshot: rental.contract.snapshot,
+      signatures: rental.contract.signatures,
+    });
+
+    return {
+      buffer,
+      fileName: `${rental.contract.contractNumber}.pdf`,
+    };
   }
 
   async getPaymentIntent(rentalId: string, currentUser: AuthenticatedUser) {
@@ -767,11 +794,15 @@ export class RentalsService {
         throw new ConflictException('Payment does not match the rental balance');
       }
 
-      const contractSnapshot = this.buildContractSnapshot(rental);
+      const contractNumber = this.generateContractNumber(rental.id);
+      const contractSnapshot = this.buildContractSnapshot(
+        rental,
+        contractNumber,
+        commissionAmount,
+      );
       const contractHash = createHash('sha256')
         .update(JSON.stringify(contractSnapshot))
         .digest('hex');
-      const contractNumber = this.generateContractNumber(rental.id);
 
       await tx.payment.update({
         where: { id: payment.id },
@@ -2072,29 +2103,104 @@ export class RentalsService {
 
   private buildContractSnapshot(
     rental: Awaited<ReturnType<RentalsService['findAccessibleRental']>>,
+    contractNumber: string,
+    ownerCommissionAmount = 0,
   ) {
+    const latestPassport = rental.asset.passports?.[0] ?? null;
+    const durationInDays = Math.ceil(
+      (rental.endAt.getTime() - rental.startAt.getTime()) /
+        (24 * 60 * 60 * 1000),
+    );
+    const routingMode =
+      rental.deliveryMethod?.toUpperCase() === 'PARTNER'
+        ? 'HIGH_RISK_CERTIFIED_PARTNER'
+        : 'LOW_RISK_SELF_HANDOFF';
+
     return {
+      contractCode: contractNumber,
+      version: 1,
+      bookingId: rental.id,
+      createdAtTimestamp: new Date().toISOString(),
+      legalBasis: [
+        'Bộ luật Dân sự số 91/2015/QH13',
+        'Luật Giao dịch điện tử số 20/2023/QH15',
+        'Luật Thương mại điện tử số 122/2025/QH15 và Nghị định số 248/2026/NĐ-CP',
+        'Luật Bảo vệ dữ liệu cá nhân số 91/2025/QH15 và Nghị định số 356/2025/NĐ-CP',
+        'Nghị định số 52/2024/NĐ-CP về thanh toán không dùng tiền mặt',
+        'Quy chế hoạt động và Điều khoản dịch vụ nền tảng RentLoop',
+      ],
       owner: {
         id: rental.owner.id,
         fullName: rental.owner.fullName,
+        dateOfBirth: rental.owner.dateOfBirth?.toISOString() ?? null,
+        email: rental.owner.email,
+        phone: rental.owner.phone,
       },
       renter: {
         id: rental.renter.id,
         fullName: rental.renter.fullName,
+        dateOfBirth: rental.renter.dateOfBirth?.toISOString() ?? null,
+        email: rental.renter.email,
+        phone: rental.renter.phone,
+      },
+      platform: {
+        name: 'RentLoop',
+        role: 'Nền tảng kết nối, quản trị rủi ro và lưu trữ bằng chứng; không phải bên trực tiếp cho thuê tài sản.',
+        certifiedPartner: rental.deliveryMethod?.toUpperCase() === 'PARTNER',
       },
       asset: {
         id: rental.asset.id,
         title: rental.asset.title,
         serialNumber: rental.asset.serialNumber,
-        pricePerDay: rental.asset.pricePerDay,
+        estimatedFmv: rental.asset.estimatedValue,
+        accessories: (rental.asset.accessories ?? []).map((accessory) => ({
+          name: accessory.name,
+          quantity: accessory.quantity,
+          description: accessory.description,
+        })),
+        assetPassport: latestPassport
+          ? {
+              id: latestPassport.id,
+              version: latestPassport.version,
+              conditionSnapshot: latestPassport.conditionSnapshot,
+            }
+          : null,
       },
       rental: {
         startAt: rental.startAt.toISOString(),
         endAt: rental.endAt.toISOString(),
+        totalDays: durationInDays,
         rentalFee: rental.rentalFee,
-        serviceFee: rental.serviceFee,
-        deliveryFee: rental.deliveryFee,
+        ownerNetEarnings:
+          rental.payout?.netAmount ?? rental.rentalFee - ownerCommissionAmount,
+        partnerTaskFee:
+          rental.deliveryMethod?.toUpperCase() === 'PARTNER'
+            ? rental.deliveryFee
+            : 0,
+        platformFee: rental.serviceFee,
+        depositAmount: rental.depositAmount,
         totalAmount: rental.totalAmount,
+        currency: rental.currency,
+        deliveryMethod: rental.deliveryMethod,
+        routingMode,
+      },
+      chainOfCustody: {
+        checkpointIds: (rental.handovers ?? []).map((handover) => handover.id),
+        requiredStages: ['T0', 'T1', 'T2', 'T3', 'T4'],
+        evidenceCount: (rental.evidences ?? []).length,
+      },
+      riskPolicy: {
+        naturalWearExcluded: true,
+        preExistingDefectsExcluded: true,
+        evidenceRequired: true,
+        noBetterment: true,
+        fairMarketValueForTotalLoss: rental.asset.estimatedValue,
+        humanReviewRequired: true,
+      },
+      electronicSignature: {
+        method: 'IN_APP_SIGNATURE_WITH_OTP',
+        requiresBothParties: true,
+        records: ['timestamp', 'ip_address', 'device_id'],
       },
     };
   }
@@ -2163,6 +2269,13 @@ export class RentalsService {
           images: {
             orderBy: [{ sortOrder: 'asc' as const }],
           },
+          accessories: {
+            orderBy: [{ createdAt: 'asc' as const }],
+          },
+          passports: {
+            orderBy: [{ version: 'desc' as const }],
+            take: 1,
+          },
         },
       },
       owner: {
@@ -2170,6 +2283,8 @@ export class RentalsService {
           id: true,
           fullName: true,
           email: true,
+          phone: true,
+          dateOfBirth: true,
         },
       },
       renter: {
@@ -2177,6 +2292,8 @@ export class RentalsService {
           id: true,
           fullName: true,
           email: true,
+          phone: true,
+          dateOfBirth: true,
         },
       },
       contract: {
@@ -2197,6 +2314,7 @@ export class RentalsService {
           evidences: true,
         },
       },
+      evidences: true,
       reviews: {
         where: {
           status: ReviewStatus.PUBLISHED,

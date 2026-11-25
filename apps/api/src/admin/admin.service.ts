@@ -159,14 +159,16 @@ export class AdminService {
       }),
       this.prisma.dispute.count({
         where: {
+          hiddenAt: null,
           status: {
             in: openDisputeStatuses,
           },
         },
       }),
-      this.prisma.dispute.count(),
+      this.prisma.dispute.count({ where: { hiddenAt: null } }),
       this.prisma.dispute.count({
         where: {
+          hiddenAt: null,
           reason: 'RETURN_ISSUE',
         },
       }),
