@@ -1,5 +1,6 @@
 import { PaymentProvider, PaymentStatus, RentalStatus } from '@prisma/client';
 import type { AuthenticatedUser } from '../common/interfaces/authenticated-request.interface';
+import { ContractPdfService } from './contract-pdf.service';
 import { RentalsService } from './rentals.service';
 
 describe('RentalsService recordPayment', () => {
@@ -182,6 +183,19 @@ describe('RentalsService recordPayment', () => {
         },
       }),
     });
+    expect(prisma.rentalContract.upsert).toHaveBeenCalledWith(expect.objectContaining({
+      create: expect.objectContaining({
+        version: 2,
+        snapshot: expect.objectContaining({
+          version: 2,
+          payment: { provider: PaymentProvider.SANDBOX },
+          rental: expect.objectContaining({
+            rentalFee: rental.rentalFee, platformFee: rental.serviceFee,
+            deliveryFee: rental.deliveryFee, totalAmount: pendingPayment.amount,
+          }),
+        }),
+      }),
+    }));
   });
 
   it('never confirms demo payments in production', async () => {
@@ -264,5 +278,60 @@ describe('RentalsService recordPayment', () => {
       renterUser.id,
       expect.stringContaining('Thanh toán'),
     );
+  });
+
+  it.each([
+    ['Lê Thanh Hà', 'Phạm Quốc Huy', 385_000, 19_250, 30_000],
+    ['Vũ Minh Thư', 'Đặng Hoàng Nam', 872_000, 43_600, 55_000],
+  ])('uses the paid rental data for %s and %s', async (ownerName, renterName, rent, fee, delivery) => {
+    const paidRental = {
+      ...rental,
+      owner: { ...rental.owner, fullName: ownerName },
+      renter: { ...rental.renter, fullName: renterName },
+      rentalFee: rent,
+      serviceFee: fee,
+      deliveryFee: delivery,
+      totalAmount: rent + fee + delivery,
+    };
+    const payment = { ...pendingPayment, provider: PaymentProvider.SEPAY, amount: paidRental.totalAmount };
+    prisma.payment.findUnique.mockReset()
+      .mockResolvedValueOnce({ rental: { rentalFee: rent } })
+      .mockResolvedValueOnce(payment);
+    prisma.rentalRequest.findUnique.mockResolvedValue(paidRental);
+
+    await service.settleVerifiedPayment(payment.id, 'sepay:verified-payment');
+    const { create } = prisma.rentalContract.upsert.mock.calls[0][0];
+    expect(create.contractNumber).toMatch(/^BH-\d{8}-[A-Z0-9]+$/);
+    expect(create.snapshot).toEqual(expect.objectContaining({
+      bookingId: paidRental.id,
+      owner: expect.objectContaining({ id: paidRental.ownerId, fullName: ownerName }),
+      renter: expect.objectContaining({ id: paidRental.renterId, fullName: renterName }),
+      payment: { provider: PaymentProvider.SEPAY },
+      rental: expect.objectContaining({
+        rentalFee: rent, platformFee: fee, deliveryFee: delivery,
+        totalAmount: payment.amount, currency: payment.currency,
+      }),
+    }));
+
+    prisma.rentalRequest.findUnique.mockResolvedValue({
+      ...paidRental,
+      owner: { ...paidRental.owner, fullName: 'Hồ sơ đã đổi tên' },
+      contract: { ...create, createdAt: new Date(), signatures: [] },
+    });
+    // PDFKit's font dependency is ESM. The preview script runs the real renderer
+    // with Node, while this test verifies which persisted data is sent to it.
+    const render = jest.spyOn(ContractPdfService.prototype, 'render').mockResolvedValue(Buffer.from('%PDF-'));
+    try {
+      const pdf = await service.renderContractPdf(paidRental.id, renterUser);
+      expect(render).toHaveBeenCalledWith(expect.objectContaining({
+        snapshot: create.snapshot,
+        contentHash: create.contentHash,
+        signatures: [],
+      }));
+      expect(pdf.fileName).toBe(`${create.contractNumber}.pdf`);
+      expect(pdf.contentHash).toBe(create.contentHash);
+    } finally {
+      render.mockRestore();
+    }
   });
 });

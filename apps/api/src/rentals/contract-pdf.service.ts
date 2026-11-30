@@ -1,8 +1,11 @@
 import { Injectable } from '@nestjs/common';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
+import { drawContractV2 } from './contract-pdf-v2';
 
-type ContractSnapshot = {
+export const RENTAL_CONTRACT_VERSION = 2;
+
+export type ContractSnapshot = {
   contractCode?: string;
   version?: number;
   bookingId?: string;
@@ -30,6 +33,7 @@ type ContractSnapshot = {
     id: string;
     title: string;
     serialNumber?: string | null;
+    condition?: string;
     estimatedFmv?: number;
     accessories?: { name: string; quantity: number; description?: string | null }[];
     assetPassport?: {
@@ -46,12 +50,15 @@ type ContractSnapshot = {
     ownerNetEarnings?: number;
     partnerTaskFee?: number;
     platformFee?: number;
+    deliveryFee?: number;
+    lateFee?: number;
     depositAmount?: number;
     totalAmount: number;
     currency?: string;
     deliveryMethod?: string | null;
     routingMode?: string;
   };
+  payment?: { provider: string };
   chainOfCustody?: {
     checkpointIds: string[];
     requiredStages: string[];
@@ -72,7 +79,7 @@ type ContractSnapshot = {
   };
 };
 
-type ContractPdfInput = {
+export type ContractPdfInput = {
   contractNumber: string;
   version: number;
   status: string;
@@ -129,6 +136,13 @@ export class ContractPdfService {
       document.on('end', () => resolve(Buffer.concat(chunks)));
       document.on('error', reject);
     });
+
+    // Version 1 preserves the terms originally presented to existing signers.
+    if (contract.version === RENTAL_CONTRACT_VERSION) {
+      drawContractV2(document, contract, snapshot);
+      document.end();
+      return pdf;
+    }
 
     const money = (value: number | undefined) =>
       `${new Intl.NumberFormat('vi-VN').format(value ?? 0)} VNĐ`;

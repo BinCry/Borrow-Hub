@@ -35,7 +35,7 @@ import { PrismaService } from '../database/prisma.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { RiskService } from '../risk/risk.service';
 import { TrustScoreService } from '../trust-score/trust-score.service';
-import { ContractPdfService } from './contract-pdf.service';
+import { ContractPdfService, RENTAL_CONTRACT_VERSION } from './contract-pdf.service';
 import {
   ApproveRentalDto,
   CancelRentalDto,
@@ -800,6 +800,7 @@ export class RentalsService {
         rental,
         contractNumber,
         commissionAmount,
+        payment,
       );
       const contractHash = createHash('sha256')
         .update(JSON.stringify(contractSnapshot))
@@ -837,7 +838,7 @@ export class RentalsService {
         where: { rentalId: rental.id },
         update: {
           contractNumber,
-          version: 1,
+          version: contractSnapshot.version,
           snapshot: contractSnapshot,
           contentHash: contractHash,
           status: ContractStatus.PENDING_SIGNATURE,
@@ -845,7 +846,7 @@ export class RentalsService {
         create: {
           rentalId: rental.id,
           contractNumber,
-          version: 1,
+          version: contractSnapshot.version,
           snapshot: contractSnapshot,
           contentHash: contractHash,
           status: ContractStatus.PENDING_SIGNATURE,
@@ -2097,7 +2098,8 @@ export class RentalsService {
   private buildContractSnapshot(
     rental: Awaited<ReturnType<RentalsService['findAccessibleRental']>>,
     contractNumber: string,
-    ownerCommissionAmount = 0,
+    ownerCommissionAmount: number,
+    payment: { provider: PaymentProvider; amount: number; currency: string },
   ) {
     const latestPassport = rental.asset.passports?.[0] ?? null;
     const durationInDays = Math.ceil(
@@ -2111,16 +2113,12 @@ export class RentalsService {
 
     return {
       contractCode: contractNumber,
-      version: 1,
+      version: RENTAL_CONTRACT_VERSION,
       bookingId: rental.id,
       createdAtTimestamp: new Date().toISOString(),
       legalBasis: [
         'Bộ luật Dân sự số 91/2015/QH13',
         'Luật Giao dịch điện tử số 20/2023/QH15',
-        'Luật Thương mại điện tử số 122/2025/QH15 và Nghị định số 248/2026/NĐ-CP',
-        'Luật Bảo vệ dữ liệu cá nhân số 91/2025/QH15 và Nghị định số 356/2025/NĐ-CP',
-        'Nghị định số 52/2024/NĐ-CP về thanh toán không dùng tiền mặt',
-        'Quy chế hoạt động và Điều khoản dịch vụ nền tảng RentLoop',
       ],
       owner: {
         id: rental.owner.id,
@@ -2145,6 +2143,7 @@ export class RentalsService {
         id: rental.asset.id,
         title: rental.asset.title,
         serialNumber: rental.asset.serialNumber,
+        condition: rental.asset.condition,
         estimatedFmv: rental.asset.estimatedValue,
         accessories: (rental.asset.accessories ?? []).map((accessory) => ({
           name: accessory.name,
@@ -2171,12 +2170,15 @@ export class RentalsService {
             ? rental.deliveryFee
             : 0,
         platformFee: rental.serviceFee,
+        deliveryFee: rental.deliveryFee,
+        lateFee: rental.lateFee,
         depositAmount: rental.depositAmount,
-        totalAmount: rental.totalAmount,
-        currency: rental.currency,
+        totalAmount: payment.amount,
+        currency: payment.currency,
         deliveryMethod: rental.deliveryMethod,
         routingMode,
       },
+      payment: { provider: payment.provider },
       chainOfCustody: {
         checkpointIds: (rental.handovers ?? []).map((handover) => handover.id),
         requiredStages: ['T0', 'T1', 'T2', 'T3', 'T4'],
