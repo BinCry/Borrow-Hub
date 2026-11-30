@@ -25,6 +25,7 @@ import {
 import { AuditService } from '../audit/audit.service';
 import { AnalyticsService } from '../analytics/analytics.service';
 import type { AuthenticatedUser } from '../common/interfaces/authenticated-request.interface';
+import { DEFAULT_GEMINI_VISION_MODEL } from '../config/env.validation';
 import { PrismaService } from '../database/prisma.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { StorageService } from '../storage/storage.service';
@@ -240,10 +241,10 @@ export class DisputesService implements OnModuleInit, OnModuleDestroy {
       throw new ServiceUnavailableException('GEMINI_API_KEY is not configured on the API server');
     }
 
-    const configuredModel = this.configService.get<string>('GEMINI_VISION_MODEL') ?? 'gemini-3.8-flash';
+    const configuredModel = this.configService.get<string>('GEMINI_VISION_MODEL') ?? DEFAULT_GEMINI_VISION_MODEL;
     const models = [...new Set([
       configuredModel,
-      'gemini-3.6-flash',
+      DEFAULT_GEMINI_VISION_MODEL,
       'gemini-3.5-flash-lite',
     ])];
     const prompt = [

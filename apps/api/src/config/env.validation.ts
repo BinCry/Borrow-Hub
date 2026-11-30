@@ -3,6 +3,7 @@ type EnvValue = string | undefined;
 const ALLOWED_NODE_ENVS = new Set(['development', 'test', 'production']);
 const REDIS_PROTOCOLS = new Set(['redis:', 'rediss:']);
 const STORAGE_PROVIDERS = new Set(['local', 'minio']);
+export const DEFAULT_GEMINI_VISION_MODEL = 'gemini-3.6-flash';
 
 function getString(raw: Record<string, unknown>, key: string): EnvValue {
   const value = raw[key];
@@ -328,7 +329,7 @@ export function validateEnv(raw: Record<string, unknown>) {
     OPENAI_VISION_MODEL: getString(raw, 'OPENAI_VISION_MODEL') ?? 'gpt-4o-mini',
     AI_PROVIDER: getString(raw, 'AI_PROVIDER') ?? 'gemini',
     GEMINI_API_KEY: getString(raw, 'GEMINI_API_KEY'),
-    GEMINI_VISION_MODEL: getString(raw, 'GEMINI_VISION_MODEL') ?? 'gemini-3.8-flash',
+    GEMINI_VISION_MODEL: getString(raw, 'GEMINI_VISION_MODEL') ?? DEFAULT_GEMINI_VISION_MODEL,
     GROQ_API_KEY: getString(raw, 'GROQ_API_KEY'),
     GROQ_VISION_MODEL: getString(raw, 'GROQ_VISION_MODEL') ?? 'meta-llama/llama-4-scout-17b-16e-instruct',
   };

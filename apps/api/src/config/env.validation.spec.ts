@@ -54,6 +54,7 @@ describe('validateEnv', () => {
     expect(result.REDIS_URL).toBe('redis://redis:6379');
     expect(result.CACHE_TTL_MS).toBe(60000);
     expect(result.PAYMENT_DEMO_ENABLED).toBe(false);
+    expect(result.GEMINI_VISION_MODEL).toBe('gemini-3.6-flash');
   });
 
   it('rejects demo payment mode in production', () => {
