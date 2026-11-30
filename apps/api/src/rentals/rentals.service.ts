@@ -263,6 +263,7 @@ export class RentalsService {
     return {
       buffer,
       fileName: `${rental.contract.contractNumber}.pdf`,
+      contentHash: rental.contract.contentHash,
     };
   }
 
@@ -958,44 +959,32 @@ export class RentalsService {
       throw new ForbiddenException('You cannot sign this contract');
     }
 
-    this.assertStatus(rental.status, [RentalStatus.AWAITING_SIGNATURE]);
-
-    const contract = rental.contract;
-    if (!contract) {
-      throw new ConflictException('Rental contract has not been generated');
-    }
-
-    await this.prisma.contractSignature.upsert({
-      where: {
-        contractId_userId: {
-          contractId: contract.id,
-          userId: currentUser.id,
-        },
-      },
-      update: {
-        signatureMethod: dto.signatureMethod,
-        signedAt: new Date(),
-        signatureReference: dto.signatureReference,
+    const result = await this.prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT 1 FROM "rental_requests" WHERE id = ${rentalId} FOR UPDATE`;
+      const locked = await tx.rentalRequest.findUnique({
+        where: { id: rentalId }, include: this.rentalInclude(),
+      });
+      if (!locked?.contract) throw new ConflictException('Rental contract has not been generated');
+      const contract = locked.contract;
+      if (dto.signatureMethod !== 'IN_APP' || !dto.signatureReference || dto.signatureReference !== contract.contentHash) {
+        throw new ConflictException('Vui lòng tải lại hợp đồng trước khi xác nhận ký.');
+      }
+      if ((contract.status !== ContractStatus.PENDING_SIGNATURE && contract.status !== ContractStatus.ACTIVE) ||
+          locked.status === RentalStatus.CANCELLED || locked.status === RentalStatus.EXPIRED) {
+        throw new ConflictException('Hợp đồng không còn cho phép ký.');
+      }
+      if (contract.signatures.some((signature) => signature.userId === currentUser.id)) {
+        return { updated: locked, bothSigned: contract.status === ContractStatus.ACTIVE, repeated: true, contractId: contract.id };
+      }
+      this.assertStatus(locked.status, [RentalStatus.AWAITING_SIGNATURE]);
+      if (contract.status !== ContractStatus.PENDING_SIGNATURE) throw new ConflictException('Contract is not pending signature');
+      await tx.contractSignature.create({ data: {
+        contractId: contract.id, userId: currentUser.id,
+        signatureMethod: dto.signatureMethod, signatureReference: contract.contentHash,
         deviceInfo: dto.deviceInfo,
-      },
-      create: {
-        contractId: contract.id,
-        userId: currentUser.id,
-        signatureMethod: dto.signatureMethod,
-        signatureReference: dto.signatureReference,
-        deviceInfo: dto.deviceInfo,
-      },
-    });
-
-    const signatures = await this.prisma.contractSignature.findMany({
-      where: { contractId: contract.id },
-    });
-
-    const bothSigned =
-      signatures.some((signature) => signature.userId === rental.ownerId) &&
-      signatures.some((signature) => signature.userId === rental.renterId);
-
-    const updated = await this.prisma.$transaction(async (tx) => {
+      } });
+      const signatures = await tx.contractSignature.findMany({ where: { contractId: contract.id } });
+      const bothSigned = [locked.ownerId, locked.renterId].every((userId) => signatures.some((s) => s.userId === userId));
       if (bothSigned) {
         await tx.rentalContract.update({
           where: { id: contract.id },
@@ -1006,16 +995,19 @@ export class RentalsService {
         });
       }
 
-      return tx.rentalRequest.update({
+      const updated = await tx.rentalRequest.update({
         where: { id: rental.id },
         data: {
           status: bothSigned ? RentalStatus.CONFIRMED : RentalStatus.AWAITING_SIGNATURE,
         },
         include: this.rentalInclude(),
       });
+      return { updated, bothSigned, repeated: false, contractId: contract.id };
     });
-
-    await this.notificationsService.createMany(
+    const { updated, bothSigned, contractId } = result;
+    if (result.repeated) return updated;
+    const effects = await Promise.allSettled([
+    this.notificationsService.createMany(
       [rental.ownerId, rental.renterId].filter((userId) => userId !== currentUser.id),
       {
         type: bothSigned
@@ -1032,27 +1024,28 @@ export class RentalsService {
         referenceType: 'rental',
         referenceId: rental.id,
       },
-    );
-
-    await this.chatService.appendSystemMessageForRental(
+    ),
+    this.chatService.appendSystemMessageForRental(
       rental.id,
       currentUser.id,
       bothSigned
         ? `Hai bên đã ký xong hợp đồng cho "${rental.asset.title}".`
         : `${currentUser.fullName} đã ký hợp đồng cho đơn thuê "${rental.asset.title}".`,
-    );
-
-    await this.analyticsService.track({
+    ),
+    this.analyticsService.track({
       eventType: AnalyticsEventType.CONTRACT_SIGNED,
       userId: currentUser.id,
       entityType: 'rental_contract',
-      entityId: contract.id,
+      entityId: contractId,
       metadata: {
         rentalId: rental.id,
         bothSigned,
       },
-    });
-
+    }),
+    ]);
+    for (const effect of effects) {
+      if (effect.status === 'rejected') this.logger.error('Post-signature notification failed', effect.reason);
+    }
     return updated;
   }
 
@@ -2198,9 +2191,9 @@ export class RentalsService {
         humanReviewRequired: true,
       },
       electronicSignature: {
-        method: 'IN_APP_SIGNATURE_WITH_OTP',
+        method: 'IN_APP',
         requiresBothParties: true,
-        records: ['timestamp', 'ip_address', 'device_id'],
+        records: ['timestamp', 'device_info', 'content_hash'],
       },
     };
   }

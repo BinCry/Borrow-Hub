@@ -4,6 +4,14 @@ This is an [Expo](https://expo.dev) project created with [`create-expo-app`](htt
 
 ## Get started
 
+### Contract PDF viewer
+
+The contract screen renders PDFs using `react-native-pdf` on Android/iOS and the browser PDF viewer on web. Native builds require `react-native-blob-util` and both config plugins listed in `app.json`. Expo Go does not include these native modules: build a new development/release app before testing this screen. Restarting Metro or delivering an OTA update to an old binary is insufficient. Runtime versions use the native fingerprint to separate incompatible binaries.
+
+Deploy the API and updated client together: signing now requires the `signatureReference` SHA-256 returned with the viewed PDF in `X-Contract-Hash`; old clients without it are rejected. No database migration is needed.
+
+Verify on Android/iOS: PDF loads inline, consent is disabled on load failure, both signing orders work, the updated PDF shows each signer's name, exports contain the latest signatures, and the second signature enables handover. The first signer's open screen polls for the other signature every five seconds. On web, test with a browser that supports embedded PDF viewing.
+
 1. Install dependencies
 
    ```bash

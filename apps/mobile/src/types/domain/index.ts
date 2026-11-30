@@ -125,7 +125,7 @@ export interface RentalContract {
   contractNumber: string;
   version: number;
   contentHash: string;
-  status: 'PENDING_SIGNATURE' | 'ACTIVE' | 'COMPLETED' | 'CANCELLED';
+  status: 'DRAFT' | 'PENDING_SIGNATURE' | 'ACTIVE' | 'COMPLETED' | 'CANCELLED' | 'SUPERSEDED';
   snapshot: {
     contractCode?: string;
     version?: number;

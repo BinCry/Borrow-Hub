@@ -103,8 +103,9 @@ describe('RentalsService QR handover', () => {
     systemConfig: {
       findUnique: jest.fn(),
     },
-    contractSignature: { upsert: jest.fn(), findMany: jest.fn() },
+    contractSignature: { create: jest.fn(), findMany: jest.fn() },
     rentalContract: { update: jest.fn() },
+    $queryRaw: jest.fn(),
     $transaction: jest.fn(),
   };
 
@@ -201,12 +202,12 @@ describe('RentalsService QR handover', () => {
     { signer: renterUser, recipient: ownerUser, bothSigned: true },
   ])('notifies only the other party and records each signature: $signer.id, complete=$bothSigned', async ({ signer, recipient, bothSigned }) => {
     prisma.rentalRequest.findUnique.mockResolvedValue({
-      ...rental, status: RentalStatus.AWAITING_SIGNATURE, contract: { id: 'contract-1' },
+      ...rental, status: RentalStatus.AWAITING_SIGNATURE, contract: { id: 'contract-1', status: 'PENDING_SIGNATURE', contentHash: 'a'.repeat(64), signatures: [] },
     });
     prisma.contractSignature.findMany.mockResolvedValue(
       (bothSigned ? [ownerUser, renterUser] : [signer]).map((user) => ({ userId: user.id })),
     );
-    await service.signContract(rental.id, signer, { signatureMethod: SignatureMethod.IN_APP });
+    await service.signContract(rental.id, signer, { signatureMethod: SignatureMethod.IN_APP, signatureReference: 'a'.repeat(64) });
     expect(notificationsService.createMany).toHaveBeenCalledWith(
       [recipient.id], expect.objectContaining({
         type: bothSigned ? NotificationType.RENTAL_CONFIRMED : NotificationType.CONTRACT_SIGNED,

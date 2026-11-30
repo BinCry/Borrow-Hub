@@ -7,6 +7,8 @@ import {
   ArrayMaxSize,
   IsArray,
   IsEnum,
+  Equals,
+  Matches,
   IsOptional,
   IsString,
   MaxLength,
@@ -61,15 +63,16 @@ export class RecordPaymentDto {
 }
 
 export class SignContractDto {
-  @IsEnum(SignatureMethod)
+  @Equals(SignatureMethod.IN_APP)
   signatureMethod!: SignatureMethod;
 
-  @IsOptional()
   @IsString()
-  signatureReference?: string;
+  @Matches(/^[a-f0-9]{64}$/)
+  signatureReference!: string;
 
   @IsOptional()
   @IsString()
+  @MaxLength(200)
   deviceInfo?: string;
 }
 

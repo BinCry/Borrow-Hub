@@ -62,7 +62,7 @@ export class RentalsController {
     @CurrentUser() currentUser: AuthenticatedUser,
     @Res() response: Response,
   ) {
-    const { buffer, fileName } = await this.rentalsService.renderContractPdf(
+    const { buffer, fileName, contentHash } = await this.rentalsService.renderContractPdf(
       rentalId,
       currentUser,
     );
@@ -71,6 +71,8 @@ export class RentalsController {
       'Content-Disposition': `inline; filename="${fileName}"`,
       'Content-Length': String(buffer.length),
       'Cache-Control': 'private, no-store',
+      'X-Contract-Hash': contentHash,
+      'Access-Control-Expose-Headers': 'X-Contract-Hash',
     });
     response.send(buffer);
   }

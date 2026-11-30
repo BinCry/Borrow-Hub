@@ -1,524 +1,129 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { AxiosError } from 'axios';
-import { format } from 'date-fns';
-import { vi } from 'date-fns/locale';
-import * as FileSystem from 'expo-file-system/legacy';
-import * as Linking from 'expo-linking';
-import * as Sharing from 'expo-sharing';
 import { useLocalSearchParams, useRouter } from 'expo-router';
-import {
-  CheckCircle,
-  ChevronLeft,
-  Clock3,
-  FileText,
-  Landmark,
-  Printer,
-  Scale,
-  Shield,
-  ShieldCheck,
-} from 'lucide-react-native';
-import QRCode from 'react-native-qrcode-svg';
-import { useState } from 'react';
-import {
-  ActivityIndicator,
-  Alert,
-  ScrollView,
-  Text,
-  TouchableOpacity,
-  View,
-} from 'react-native';
+import { useRef, useState } from 'react';
+import { ActivityIndicator, Platform, Text, TouchableOpacity, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { EmptyState } from '../../../components/ui/EmptyState';
+import * as FileSystem from 'expo-file-system/legacy';
+import * as Sharing from 'expo-sharing';
+import { ContractPdfPreview } from '../../../components/ContractPdfPreview';
 import { useRental } from '../../../hooks/useRentals';
 import { apiClient } from '../../../services/api/client';
-import { User } from '../../../types/domain';
+import { RentalsService } from '../../../services/rentals/rentals.service';
 import { colors } from '../../../theme/colors';
+import { User } from '../../../types/domain';
 
-const money = new Intl.NumberFormat('vi-VN', {
-  style: 'currency',
-  currency: 'VND',
-});
+const labels: Record<string, string> = {
+  DRAFT: 'Bản nháp', PENDING_SIGNATURE: 'Chờ đủ chữ ký', ACTIVE: 'Đã có hiệu lực',
+  CANCELLED: 'Đã hủy', SUPERSEDED: 'Đã được thay thế', COMPLETED: 'Đã hoàn tất',
+};
 
 export default function ContractScreen() {
   const { id = '' } = useLocalSearchParams<{ id: string }>();
   const router = useRouter();
-  const queryClient = useQueryClient();
-  const [agreed, setAgreed] = useState(false);
-  const [isExporting, setIsExporting] = useState(false);
-  const rentalQuery = useRental(id);
-  const meQuery = useQuery({
-    queryKey: ['me'],
-    queryFn: async () => (await apiClient.get<User>('/auth/me')).data,
-  });
-  const contract = rentalQuery.data?.contract;
-  const hasSigned = Boolean(
-    meQuery.data?.id &&
-      contract?.signatures.some((signature) => signature.userId === meQuery.data?.id),
-  );
-
-  const signMutation = useMutation({
-    mutationFn: () =>
-      apiClient.post(`/rentals/${id}/sign`, {
-        signatureMethod: 'IN_APP',
-        deviceInfo: 'RentLoop mobile application',
-      }),
-    onSuccess: async () => {
-      await queryClient.invalidateQueries({ queryKey: ['rentals', 'detail', id] });
-      Alert.alert('Đã ký hợp đồng', 'Chữ ký điện tử của bạn đã được ghi nhận.');
-    },
-    onError: (error) => {
-      const message =
-        error instanceof AxiosError
-          ? (error.response?.data as { message?: string } | undefined)?.message
-          : undefined;
-      Alert.alert('Không thể ký hợp đồng', message ?? 'Vui lòng thử lại sau.');
+  const client = useQueryClient();
+  const rental = useRental(id, true);
+  const me = useQuery({ queryKey: ['me'], queryFn: async () => (await apiClient.get<User>('/auth/me')).data });
+  const contract = rental.data?.contract;
+  const revision = JSON.stringify([id, me.data?.id, contract?.id, contract?.contentHash, contract?.status,
+    contract?.signatures.map((s) => `${s.id}:${s.signedAt}`).sort()]);
+  const [loaded, setLoaded] = useState('');
+  const [agreed, setAgreed] = useState('');
+  const [error, setError] = useState('');
+  const [exporting, setExporting] = useState(false);
+  const submitting = useRef(false);
+  const pdf = useQuery({
+    queryKey: ['contract-pdf', revision], enabled: Boolean(contract && me.data),
+    staleTime: 0, gcTime: 0, retry: false,
+    queryFn: async () => {
+      const response = await apiClient.get<ArrayBuffer>(`/rentals/${id}/contract.pdf`, { responseType: 'arraybuffer' });
+      const bytes = new Uint8Array(response.data);
+      if (String.fromCharCode(...bytes.slice(0, 5)) !== '%PDF-') throw new Error('Tài liệu trả về không phải PDF.');
+      const hash = response.headers['x-contract-hash'];
+      if (!hash || hash !== contract?.contentHash) throw new Error('Hợp đồng đã thay đổi. Vui lòng tải lại.');
+      let binary = '';
+      for (let i = 0; i < bytes.length; i += 8192) binary += String.fromCharCode(...bytes.subarray(i, i + 8192));
+      return { base64: globalThis.btoa(binary), hash: String(hash) };
     },
   });
-
-  const exportContractPdf = async () => {
-    if (!contract) return;
-
-    setIsExporting(true);
+  const documentKey = `${revision}:${pdf.dataUpdatedAt}`;
+  const hasSigned = Boolean(contract?.signatures.some((s) => s.userId === me.data?.id));
+  const isParty = Boolean(me.data && rental.data && [rental.data.ownerId, rental.data.renterId].includes(me.data.id));
+  const canSign = isParty && !hasSigned && rental.data?.status === 'AWAITING_SIGNATURE' && contract?.status === 'PENDING_SIGNATURE';
+  const ready = canSign && loaded === documentKey && agreed === documentKey && !pdf.isFetching && !pdf.isError && !rental.isError && !me.isError;
+  const sign = useMutation({
+    mutationFn: async () => {
+      if (!ready || !pdf.data) throw new Error('Vui lòng đọc PDF và đồng ý trước khi ký.');
+      return RentalsService.signContract(id, pdf.data.hash, `RentLoop ${Platform.OS}`);
+    },
+    onSuccess: async (updated) => {
+      setLoaded(''); setAgreed(''); setError('');
+      client.setQueryData(['rentals', 'detail', id], updated);
+      await client.invalidateQueries({ queryKey: ['rentals'] });
+      await client.invalidateQueries({ queryKey: ['contract-pdf'] });
+    },
+    onError: () => {
+      setError('Không thể xác nhận ký. Hãy tải lại để kiểm tra trạng thái trước khi thử lại.');
+      void client.invalidateQueries({ queryKey: ['rentals'] });
+    },
+    onSettled: () => { submitting.current = false; },
+  });
+  const refresh = () => {
+    setLoaded(''); setAgreed(''); setError('');
+    void rental.refetch(); void me.refetch(); if (contract) void pdf.refetch();
+  };
+  const exportPdf = async () => {
+    if (!pdf.data || pdf.isFetching || pdf.isError || exporting) return;
+    setExporting(true);
     try {
-      const response = await apiClient.get<ArrayBuffer>(
-        `/rentals/${id}/contract.pdf`,
-        { responseType: 'arraybuffer' },
-      );
-      const base64 = arrayBufferToBase64(response.data);
-      const baseDirectory = FileSystem.cacheDirectory ?? FileSystem.documentDirectory;
-      if (!baseDirectory) {
-        throw new Error('Không tìm thấy thư mục lưu file PDF');
-      }
-      const fileUri = `${baseDirectory}${contract.contractNumber}.pdf`;
-      await FileSystem.writeAsStringAsync(fileUri, base64, {
-        encoding: FileSystem.EncodingType.Base64,
-      });
-
-      if (await Sharing.isAvailableAsync()) {
-        await Sharing.shareAsync(fileUri, {
-          mimeType: 'application/pdf',
-          dialogTitle: 'Tải hoặc in hợp đồng PDF',
-          UTI: 'com.adobe.pdf',
-        });
+      if (Platform.OS === 'web') {
+        const bytes = Uint8Array.from(globalThis.atob(pdf.data.base64), (c) => c.charCodeAt(0));
+        const url = URL.createObjectURL(new Blob([bytes], { type: 'application/pdf' }));
+        const link = document.createElement('a'); link.href = url; link.download = `${contract?.contractNumber ?? 'hop-dong'}.pdf`; link.click();
+        setTimeout(() => URL.revokeObjectURL(url), 60000);
       } else {
-        Alert.alert('Đã tạo PDF', `File hợp đồng đã được lưu tại ${fileUri}`);
+        if (!FileSystem.cacheDirectory || !(await Sharing.isAvailableAsync())) throw new Error('Sharing unavailable');
+        const uri = `${FileSystem.cacheDirectory}contract-${Date.now()}.pdf`;
+        try {
+          await FileSystem.writeAsStringAsync(uri, pdf.data.base64, { encoding: FileSystem.EncodingType.Base64 });
+          await Sharing.shareAsync(uri, { mimeType: 'application/pdf', UTI: 'com.adobe.pdf' });
+        } finally { await FileSystem.deleteAsync(uri, { idempotent: true }).catch(() => undefined); }
       }
-    } catch (error) {
-      const message =
-        error instanceof AxiosError
-          ? (error.response?.data as { message?: string } | undefined)?.message
-          : undefined;
-      Alert.alert('Không thể tạo PDF', message ?? 'Vui lòng thử lại sau.');
-    } finally {
-      setIsExporting(false);
-    }
+    } catch { setError('Không thể tải/chia sẻ PDF. Vui lòng thử lại.'); }
+    finally { setExporting(false); }
   };
 
-  if (rentalQuery.isLoading) {
-    return (
-      <SafeAreaView className="flex-1 items-center justify-center bg-background">
-        <ActivityIndicator size="large" color={colors.primary.DEFAULT} />
-      </SafeAreaView>
-    );
-  }
-
-  if (rentalQuery.isError || !contract) {
-    return (
-      <SafeAreaView className="flex-1 bg-background" edges={['top']}>
-        <Header onBack={() => router.back()} />
-        <EmptyState
-          icon={<FileText size={42} color={colors.text.muted} />}
-          title="Hợp đồng chưa sẵn sàng"
-          description="Hợp đồng điện tử được tạo sau khi đơn thuê được duyệt và thanh toán thành công."
-          buttonText="Quay lại đơn thuê"
-          onPress={() => router.back()}
-        />
-      </SafeAreaView>
-    );
-  }
-
-  const snapshot = contract.snapshot;
-  const contractVerificationUrl = Linking.createURL(`/rental/${id}/contract`);
-  const routingLabel =
-    snapshot.rental.routingMode === 'HIGH_RISK_CERTIFIED_PARTNER'
-      ? 'Luồng rủi ro cao - Certified Partner'
-      : 'Luồng rủi ro thấp - Self-handoff';
-  const requiredStages = snapshot.chainOfCustody?.requiredStages ?? [
-    'T0',
-    'T1',
-    'T2',
-    'T3',
-    'T4',
-  ];
-
-  return (
-    <SafeAreaView className="flex-1 bg-background" edges={['top']}>
-      <Header onBack={() => router.back()} />
-      <ScrollView className="flex-1" contentContainerClassName="px-5 py-6 pb-10">
-        <View className="mb-6 items-center">
-          <View className="mb-3 h-16 w-16 items-center justify-center rounded-full border border-primary/20 bg-primary-soft">
-            <Shield size={32} color={colors.primary.DEFAULT} />
-          </View>
-          <Text className="text-center text-xl font-extrabold tracking-wider text-text-primary">
-            Thỏa thuận thuê tài sản
-          </Text>
-          <Text className="mt-1 font-semibold text-text-secondary">
-            Số {contract.contractNumber} · Phiên bản {contract.version}
-          </Text>
-          <View className="mt-3 rounded-full bg-success/10 px-3 py-1.5">
-            <Text className="text-xs font-extrabold text-success">
-              {contract.status === 'ACTIVE' ? 'Đã có hiệu lực' : 'Chờ đủ chữ ký'}
-            </Text>
-          </View>
-          <TouchableOpacity
-            className="mt-4 flex-row items-center rounded-xl bg-primary px-4 py-3"
-            disabled={isExporting}
-            onPress={() => void exportContractPdf()}
-            accessibilityRole="button"
-            accessibilityLabel="Tải hoặc in hợp đồng PDF"
-          >
-            {isExporting ? (
-              <ActivityIndicator color="white" />
-            ) : (
-              <Printer size={18} color="white" />
-            )}
-            <Text className="ml-2 font-extrabold text-white">
-              {isExporting ? 'Đang tạo PDF...' : 'Tải / In PDF đầy đủ'}
-            </Text>
-          </TouchableOpacity>
-        </View>
-
-        <ContractSection title="Các bên tham gia">
-          <ContractLine label="Chủ sở hữu" value={snapshot.owner.fullName} />
-          <ContractLine label="Email chủ tài sản" value={snapshot.owner.email ?? 'Chưa cập nhật'} />
-          <ContractLine label="SĐT chủ tài sản" value={snapshot.owner.phone ?? 'Chưa cập nhật'} />
-          <ContractLine label="Người thuê" value={snapshot.renter.fullName} />
-          <ContractLine label="Email người thuê" value={snapshot.renter.email ?? 'Chưa cập nhật'} />
-          <ContractLine label="SĐT người thuê" value={snapshot.renter.phone ?? 'Chưa cập nhật'} />
-        </ContractSection>
-
-        <ContractSection title="Vai trò của RentLoop">
-          <View className="flex-row items-start">
-            <Landmark size={20} color={colors.primary.DEFAULT} />
-            <Text className="ml-3 flex-1 leading-6 text-text-secondary">
-              {snapshot.platform?.role ??
-                'Nền tảng kết nối và lưu trữ bằng chứng; không phải bên trực tiếp cho thuê tài sản.'}
-            </Text>
-          </View>
-          <ContractLine
-            label="Đối tác kiểm định"
-            value={snapshot.platform?.certifiedPartner ? 'Có áp dụng' : 'Không áp dụng'}
-          />
-        </ContractSection>
-
-        <ContractSection title="Tài sản và Asset Passport">
-          <ContractLine label="Tài sản" value={snapshot.asset.title} />
-          {snapshot.asset.serialNumber ? (
-            <ContractLine label="Số sê-ri" value={snapshot.asset.serialNumber} />
-          ) : null}
-          {snapshot.asset.estimatedFmv !== undefined ? (
-            <ContractLine
-              label="Giá trị thị trường tham chiếu"
-              value={money.format(snapshot.asset.estimatedFmv)}
-            />
-          ) : null}
-          {snapshot.asset.assetPassport ? (
-            <ContractLine
-              label="Asset Passport"
-              value={`${snapshot.asset.assetPassport.id} · v${snapshot.asset.assetPassport.version}`}
-            />
-          ) : null}
-          {snapshot.asset.accessories?.length ? (
-            <ContractLine
-              label="Phụ kiện"
-              value={snapshot.asset.accessories
-                .map((item) => `${item.name} x${item.quantity}`)
-                .join(', ')}
-            />
-          ) : null}
-        </ContractSection>
-
-        <ContractSection title="Thời hạn và chuỗi kiểm soát">
-          <ContractLine
-            label="Bắt đầu"
-            value={format(new Date(snapshot.rental.startAt), 'HH:mm, dd/MM/yyyy', {
-              locale: vi,
-            })}
-          />
-          <ContractLine
-            label="Kết thúc"
-            value={format(new Date(snapshot.rental.endAt), 'HH:mm, dd/MM/yyyy', {
-              locale: vi,
-            })}
-          />
-          <ContractLine
-            label="Tổng thời lượng"
-            value={`${snapshot.rental.totalDays ?? '-'} ngày`}
-          />
-          <ContractLine label="Định tuyến rủi ro" value={routingLabel} />
-          <ContractLine
-            label="Mốc bắt buộc"
-            value={requiredStages.join(' → ')}
-          />
-          <ContractLine
-            label="Bằng chứng đính kèm"
-            value={`${snapshot.chainOfCustody?.evidenceCount ?? 0} mục`}
-          />
-        </ContractSection>
-
-        <ContractSection title="Giá trị hợp đồng">
-          <ContractLine label="Tiền thuê" value={money.format(snapshot.rental.rentalFee)} />
-          <ContractLine
-            label="Thu nhập ròng của Owner"
-            value={money.format(snapshot.rental.ownerNetEarnings ?? snapshot.rental.rentalFee)}
-          />
-          <ContractLine
-            label="Phí nền tảng"
-            value={money.format(snapshot.rental.platformFee ?? 0)}
-          />
-          <ContractLine
-            label="Phí tác vụ Partner"
-            value={money.format(snapshot.rental.partnerTaskFee ?? 0)}
-          />
-          <ContractLine
-            label="Tiền đặt cọc"
-            value={money.format(snapshot.rental.depositAmount ?? 0)}
-          />
-          <ContractLine
-            label="Tổng thanh toán"
-            value={money.format(snapshot.rental.totalAmount)}
-            emphasized
-          />
-        </ContractSection>
-
-        <ContractSection title="Chính sách thiệt hại và tranh chấp">
-          <PolicyLine
-            label="Hao mòn tự nhiên và lỗi có sẵn"
-            enabled={snapshot.riskPolicy?.naturalWearExcluded ?? true}
-          />
-          <PolicyLine
-            label="Đối chiếu bằng chứng trước/sau thuê"
-            enabled={snapshot.riskPolicy?.evidenceRequired ?? true}
-          />
-          <PolicyLine
-            label="Nguyên tắc No-betterment"
-            enabled={snapshot.riskPolicy?.noBetterment ?? true}
-          />
-          <PolicyLine
-            label="Human Review khi xử lý tranh chấp"
-            enabled={snapshot.riskPolicy?.humanReviewRequired ?? true}
-          />
-          {snapshot.riskPolicy?.fairMarketValueForTotalLoss !== undefined ? (
-            <ContractLine
-              label="Mất mát toàn bộ tham chiếu"
-              value={money.format(snapshot.riskPolicy.fairMarketValueForTotalLoss)}
-            />
-          ) : null}
-        </ContractSection>
-
-        <ContractSection title="Dữ liệu cá nhân và chữ ký điện tử">
-          <View className="flex-row items-start">
-            <ShieldCheck size={20} color={colors.primary.DEFAULT} />
-            <Text className="ml-3 flex-1 leading-6 text-text-secondary">
-              Dữ liệu chỉ được xử lý trong phạm vi thực hiện hợp đồng, lưu trữ bằng chứng và giải quyết tranh chấp. Thông tin nhạy cảm được hiển thị theo vai trò.
-            </Text>
-          </View>
-          <ContractLine
-            label="Phương thức ký"
-            value={snapshot.electronicSignature?.method ?? 'IN_APP_SIGNATURE_WITH_OTP'}
-          />
-          <ContractLine
-            label="Hiệu lực"
-            value="Sau khi cả Owner và Renter hoàn tất ký"
-          />
-          <ContractLine
-            label="Dấu vết kỹ thuật"
-            value={(snapshot.electronicSignature?.records ?? ['timestamp', 'device_id']).join(', ')}
-          />
-        </ContractSection>
-
-        <ContractSection title="Điều khoản sử dụng">
-          <Text className="leading-6 text-text-secondary">
-            Người thuê có trách nhiệm sử dụng đúng mục đích, bảo quản và hoàn trả tài sản
-            đúng thời hạn trong tình trạng đã ghi nhận khi bàn giao. Chủ sở hữu cam kết tài
-            sản hoạt động đúng mô tả. Mọi giao nhận phải được hai bên xác nhận trong ứng
-            dụng; hư hỏng, mất mát hoặc bất đồng được xử lý qua quy trình tranh chấp của
-            RentLoop và bằng chứng đã lưu trên hệ thống.
-          </Text>
-        </ContractSection>
-
-        <View className="rounded-2xl border border-border bg-surface p-4">
-          <Text className="text-xs font-bold text-text-secondary">
-            Mã kiểm tra nội dung
-          </Text>
-          <Text selectable className="mt-2 font-mono text-xs leading-5 text-text-muted">
-            {contract.contentHash}
-          </Text>
-          <View className="mt-5 items-center border-t border-border pt-5">
-            <QRCode value={contractVerificationUrl} size={132} backgroundColor="white" />
-            <Text className="mt-3 text-center text-xs text-text-secondary">
-              Quét mã để xác thực trạng thái hợp đồng và Asset Passport
-            </Text>
-          </View>
-        </View>
-
-        <ContractSection title="Trạng thái chữ ký">
-          {contract.signatures.length ? (
-            contract.signatures.map((signature) => (
-              <View key={signature.id} className="flex-row items-center border-b border-border py-3 last:border-b-0">
-                <CheckCircle size={19} color={colors.success} />
-                <View className="ml-3 flex-1">
-                  <Text className="font-bold text-text-primary">
-                    {signature.userId === snapshot.owner.id ? 'Bên A - Owner' : 'Bên B - Renter'}
-                  </Text>
-                  <Text className="mt-1 text-xs text-text-secondary">
-                    {signature.signatureMethod} · {format(new Date(signature.signedAt), 'HH:mm, dd/MM/yyyy', { locale: vi })}
-                  </Text>
-                </View>
-              </View>
-            ))
-          ) : (
-            <View className="flex-row items-center">
-              <Clock3 size={19} color={colors.text.muted} />
-              <Text className="ml-3 text-text-secondary">Chưa có bên nào ký.</Text>
-            </View>
-          )}
-        </ContractSection>
-
-        {!hasSigned ? (
-          <TouchableOpacity
-            className="mt-6 flex-row items-center"
-            onPress={() => setAgreed((value) => !value)}
-          >
-            <View
-              className={`mr-3 h-6 w-6 items-center justify-center rounded-md border ${
-                agreed ? 'border-primary bg-primary' : 'border-border bg-surface'
-              }`}
-            >
-              {agreed ? <CheckCircle size={16} color="white" /> : null}
-            </View>
-            <Text className="flex-1 leading-5 text-text-primary">
-              Tôi đã đọc, hiểu và đồng ý với toàn bộ nội dung hợp đồng điện tử này.
-            </Text>
-          </TouchableOpacity>
-        ) : (
-          <View className="mt-6 flex-row items-center rounded-2xl bg-success/10 p-4">
-            <CheckCircle size={22} color={colors.success} />
-            <Text className="ml-3 flex-1 font-extrabold text-success">
-              Bạn đã ký hợp đồng này
-            </Text>
-          </View>
-        )}
-      </ScrollView>
-
-      {!hasSigned ? (
-        <View className="border-t border-border bg-surface px-5 py-4">
-          <TouchableOpacity
-            className={`min-h-14 flex-row items-center justify-center rounded-xl ${
-              agreed && !signMutation.isPending ? 'bg-primary' : 'bg-gray-300'
-            }`}
-            disabled={!agreed || signMutation.isPending}
-            onPress={() => signMutation.mutate()}
-          >
-            {signMutation.isPending ? (
-              <ActivityIndicator color="white" />
-            ) : (
-              <>
-                <FileText size={20} color="white" />
-                <Text className="ml-2 text-lg font-extrabold text-white">
-                  Ký hợp đồng điện tử
-                </Text>
-              </>
-            )}
-          </TouchableOpacity>
-        </View>
-      ) : null}
-    </SafeAreaView>
-  );
-}
-
-function Header({ onBack }: { onBack: () => void }) {
-  return (
-    <View className="min-h-16 flex-row items-center justify-between border-b border-border bg-surface px-4 py-3">
-      <TouchableOpacity
-        accessibilityLabel="Quay lại"
-        className="min-h-11 min-w-11 items-center justify-center rounded-full"
-        onPress={onBack}
-      >
-        <ChevronLeft size={28} color={colors.text.primary} />
-      </TouchableOpacity>
-      <Text className="text-lg font-extrabold text-text-primary">Hợp đồng điện tử</Text>
-      <View className="w-11" />
+  return <SafeAreaView className="flex-1 bg-background" edges={['top', 'bottom']}>
+    <View className="border-b border-border bg-surface p-4">
+      <TouchableOpacity accessibilityRole="button" onPress={() => router.back()}><Text className="font-bold text-primary">Quay lại</Text></TouchableOpacity>
+      <Text className="mt-2 text-lg font-extrabold text-text-primary">Hợp đồng điện tử</Text>
+      <Text className="text-text-secondary">{contract ? `${contract.contractNumber} · ${labels[contract.status] ?? contract.status}` : 'Hợp đồng chưa sẵn sàng'}</Text>
+      <View className="mt-3 flex-row gap-5">
+        <TouchableOpacity accessibilityRole="button" disabled={sign.isPending} onPress={refresh}><Text className="font-bold text-primary">Tải lại</Text></TouchableOpacity>
+        <TouchableOpacity accessibilityRole="button" disabled={!pdf.data || pdf.isFetching || pdf.isError || exporting || sign.isPending} onPress={() => void exportPdf()}><Text className="font-bold text-primary">{exporting ? 'Đang xuất...' : 'Tải / Chia sẻ PDF'}</Text></TouchableOpacity>
+      </View>
     </View>
-  );
-}
-
-function PolicyLine({
-  label,
-  enabled,
-}: {
-  label: string;
-  enabled: boolean;
-}) {
-  return (
-    <View className="flex-row items-center border-b border-border py-2.5 last:border-b-0">
-      <Scale size={18} color={enabled ? colors.success : colors.text.muted} />
-      <Text className="ml-3 flex-1 text-text-secondary">{label}</Text>
-      <Text className="text-xs font-bold text-success">Áp dụng</Text>
+    {pdf.isFetching || rental.isLoading || me.isLoading ? <ActivityIndicator accessibilityLabel="Đang tải PDF" color={colors.primary.DEFAULT} /> : null}
+    {error || pdf.isError || rental.isError || me.isError ? <Text accessibilityRole="alert" className="p-4 text-danger">{error || 'Không thể tải hợp đồng. Vui lòng bấm Tải lại.'}</Text> : null}
+    <View className="flex-1">
+      {pdf.data && !pdf.isError ? <ContractPdfPreview key={documentKey} base64={pdf.data.base64}
+        onLoad={() => setLoaded(documentKey)} onError={() => { setLoaded(''); setAgreed(''); setError('Không thể hiển thị PDF. Vui lòng tải lại.'); }} /> : null}
     </View>
-  );
-}
-
-function ContractSection({
-  title,
-  children,
-}: {
-  title: string;
-  children: React.ReactNode;
-}) {
-  return (
-    <View className="mb-4 rounded-2xl border border-border bg-surface p-5">
-      <Text className="mb-3 text-base font-extrabold tracking-wide text-text-primary">
-        {title}
-      </Text>
-      {children}
+    <View className="border-t border-border bg-surface p-4">
+      {canSign ? <>
+        <Text className="mb-2 text-text-secondary">Khi xác nhận, họ tên của bạn sẽ được ghi vào phần chữ ký trên PDF.</Text>
+        <TouchableOpacity accessibilityRole="checkbox" accessibilityState={{ checked: agreed === documentKey, disabled: loaded !== documentKey }}
+          disabled={loaded !== documentKey || pdf.isFetching || sign.isPending} onPress={() => setAgreed(agreed === documentKey ? '' : documentKey)}>
+          <Text className="mb-3 text-text-primary">{agreed === documentKey ? '☑' : '☐'} Tôi đã đọc PDF và đồng ý với nội dung hợp đồng.</Text>
+        </TouchableOpacity>
+        <TouchableOpacity accessibilityRole="button" accessibilityState={{ disabled: !ready || sign.isPending }} disabled={!ready || sign.isPending}
+          className={`rounded-xl p-4 ${ready && !sign.isPending ? 'bg-primary' : 'bg-gray-300'}`}
+          onPress={() => { if (!submitting.current) { submitting.current = true; sign.mutate(); } }}>
+          <Text className="text-center font-bold text-white">{sign.isPending ? 'Đang ký...' : 'Xác nhận ký'}</Text>
+        </TouchableOpacity>
+      </> : <>
+        <Text className="mb-3 text-text-primary">{hasSigned ? (contract?.status === 'ACTIVE' ? 'Hai bên đã ký. Bạn có thể tiếp tục quy trình thuê.' : contract?.status === 'PENDING_SIGNATURE' ? 'Bạn đã ký. Đang chờ bên còn lại xác nhận.' : 'Chữ ký của bạn đã được ghi nhận; xem trạng thái hợp đồng ở trên.') : 'Hợp đồng hiện không yêu cầu chữ ký của bạn.'}</Text>
+        <TouchableOpacity accessibilityRole="button" className="rounded-xl bg-primary p-4" onPress={() => router.replace(`/rental/${id}`)}><Text className="text-center font-bold text-white">Tiếp tục đến đơn thuê</Text></TouchableOpacity>
+      </>}
     </View>
-  );
-}
-
-function ContractLine({
-  label,
-  value,
-  emphasized = false,
-}: {
-  label: string;
-  value: string;
-  emphasized?: boolean;
-}) {
-  return (
-    <View className="flex-row justify-between border-b border-border py-2.5 last:border-b-0">
-      <Text className="mr-4 flex-1 text-text-secondary">{label}</Text>
-      <Text
-        className={`max-w-[60%] text-right ${
-          emphasized ? 'font-extrabold text-primary' : 'font-bold text-text-primary'
-        }`}
-      >
-        {value}
-      </Text>
-    </View>
-  );
-}
-
-function arrayBufferToBase64(buffer: ArrayBuffer) {
-  const bytes = new Uint8Array(buffer);
-  const chunkSize = 0x8000;
-  let binary = '';
-
-  for (let offset = 0; offset < bytes.length; offset += chunkSize) {
-    binary += String.fromCharCode(
-      ...bytes.subarray(offset, Math.min(offset + chunkSize, bytes.length)),
-    );
-  }
-
-  return globalThis.btoa(binary);
+  </SafeAreaView>;
 }

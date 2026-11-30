@@ -284,7 +284,7 @@ export default function RentalDetailScreen() {
             />
           ) : rental.status === 'AWAITING_SIGNATURE' ? (
             <ActionButton
-              label="Ký hợp đồng"
+              label={rental.contract?.signatures.some((s) => s.userId === currentUser.id) ? 'Xem hợp đồng / Chờ bên còn lại ký' : 'Xem PDF và ký hợp đồng'}
               icon={FileSignature}
               tone="primary"
               disabled={false}
@@ -323,6 +323,10 @@ export default function RentalDetailScreen() {
           )}
         </View>
 
+        {rental.contract && rental.status !== 'AWAITING_SIGNATURE' ? (
+          <ActionButton label="Xem / Tải hợp đồng PDF" icon={FileSignature} tone="primary" disabled={false}
+            onPress={() => router.push(`/rental/${id}/contract`)} />
+        ) : null}
         <Section title="Tóm tắt thanh toán" icon={ReceiptText}>
           <InfoLine label="Phí thuê" value={formatMoney(rental.pricing.rentalFee, rental.currency)} />
           <InfoLine label="Phí dịch vụ" value={formatMoney(rental.pricing.serviceFee, rental.currency)} />

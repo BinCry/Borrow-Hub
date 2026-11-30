@@ -8,11 +8,12 @@ export const useRentals = (role: 'renter' | 'owner', enabled = true) =>
     enabled,
   });
 
-export const useRental = (id: string) =>
+export const useRental = (id: string, pollSignatures = false) =>
   useQuery({
     queryKey: ['rentals', 'detail', id],
     queryFn: () => RentalsService.getById(id),
     enabled: Boolean(id),
+    refetchInterval: (query) => pollSignatures && query.state.data?.status === 'AWAITING_SIGNATURE' ? 5000 : false,
   });
 
 export const useCreateRental = () => {

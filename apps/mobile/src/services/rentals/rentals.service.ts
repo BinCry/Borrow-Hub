@@ -79,6 +79,12 @@ function mapRental(rental: ApiRental): Rental {
 }
 
 export const RentalsService = {
+  async signContract(id: string, signatureReference: string, deviceInfo: string): Promise<Rental> {
+    const response = await apiClient.post<ApiRental>(`/rentals/${id}/sign`, {
+      signatureMethod: 'IN_APP', signatureReference, deviceInfo,
+    });
+    return mapRental(response.data);
+  },
   async getMyRentals(role: 'renter' | 'owner'): Promise<Paginated<Rental>> {
     const response = await apiClient.get<ApiRental[]>('/rentals/my', {
       params: { role },

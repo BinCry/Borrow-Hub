@@ -1,5 +1,4 @@
 import { Injectable } from '@nestjs/common';
-import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 
@@ -96,9 +95,22 @@ export class ContractPdfService {
     // its ESM-only fontkit dependency.
     const PDFDocument = require('pdfkit') as any;
     const snapshot = contract.snapshot as ContractSnapshot;
-    const document = new PDFDocument({
+    // Keep Vietnamese precomposed glyphs intact. Noto's ccmp substitutions
+    // produce empty Unicode mappings in PDFKit, breaking copy/search in PDFs.
+    class ContractDocument extends PDFDocument {
+      constructor(options: Record<string, unknown>) { super(options); }
+      text(text: string, xOrOptions?: number | Record<string, unknown>, y?: number, options = {}) {
+        const features = { ccmp: false, liga: false };
+        const normalized = String(text).normalize('NFC');
+        return typeof xOrOptions === 'number'
+          ? super.text(normalized, xOrOptions, y, { ...options, features })
+          : super.text(normalized, { ...xOrOptions, features });
+      }
+    }
+    const document = new ContractDocument({
       size: 'A4',
       margins: { top: 48, bottom: 54, left: 52, right: 52 },
+      bufferPages: true,
       info: {
         Title: `Hợp đồng thuê tài sản điện tử ${contract.contractNumber}`,
         Author: 'RentLoop',
@@ -128,6 +140,7 @@ export class ContractPdfService {
         : new Intl.DateTimeFormat('vi-VN', {
             dateStyle: 'medium',
             timeStyle: 'short',
+            timeZone: 'Asia/Ho_Chi_Minh',
           }).format(parsed);
     };
     const value = (input: unknown) =>
@@ -180,19 +193,23 @@ export class ContractPdfService {
       document.font('RentLoop-Bold').fontSize(10).fillColor('#183b63').text(label, x, y, { width });
       y += 18;
       const row = (name: string, text: string) => {
-        document.font('RentLoop-Bold').fontSize(8.5).fillColor('#26384a').text(`${name}: `, x, y, { continued: true, width });
-        document.font('RentLoop-Regular').text(text, { width, lineGap: 2 });
-        y += 15;
+        document.font('RentLoop-Regular').fontSize(8.5).fillColor('#26384a')
+          .text(`${name}: ${text}`, x, y, { width, lineGap: 2 });
+        y = document.y + 5;
       };
       row('Họ và tên', value(signer.fullName));
       row('Email/SĐT', `${value(signer.email)} / ${value(signer.phone)}`);
-      y += 30;
+      y += 10;
       document.font('RentLoop-Regular').fontSize(8.2).fillColor('#526274').text('(Ký rõ họ tên bằng phương thức điện tử)', x, y, { width });
-      y += 28;
+      y = document.y + 12;
       if (signed) {
-        row('Phương thức', value(signed.signatureMethod));
+        document.font('RentLoop-Bold').fontSize(14).fillColor('#1e65b7')
+          .text(value(signer.fullName), x, y, { width });
+        y = document.y + 8;
+        row('Trạng thái', 'Đã xác nhận ký');
+        row('Phương thức', signed.signatureMethod === 'IN_APP' ? 'Xác nhận trong ứng dụng' : value(signed.signatureMethod));
         row('Thời điểm ký', date(signed.signedAt));
-        row('Thiết bị', value(signed.deviceInfo));
+        row('Thiết bị', value(signed.deviceInfo).slice(0, 200));
       } else {
         row('Trạng thái', 'Chưa ký');
       }
@@ -278,10 +295,13 @@ export class ContractPdfService {
 
     section('ĐIỀU 7: HIỆU LỰC VÀ GIÁ TRỊ PHÁP LÝ CỦA CHỮ KÝ ĐIỆN TỬ');
     paragraph('Hợp đồng có hiệu lực ràng buộc kể từ thời điểm cả Bên A và Bên B hoàn tất ký kết điện tử trên ứng dụng RentLoop. Phương thức ký ghi nhận thời điểm ký, phương thức xác thực và thông tin thiết bị theo dữ liệu hệ thống.');
-    field('Phương thức dự kiến', value(snapshot.electronicSignature?.method ?? 'IN_APP_SIGNATURE_WITH_OTP'));
-    field('Trạng thái hợp đồng', value(contract.status));
+    field('Phương thức xác nhận', 'Xác nhận ký bằng tài khoản trong ứng dụng');
+    field('Trạng thái hợp đồng', ({ ACTIVE: 'Đã có hiệu lực', PENDING_SIGNATURE: 'Chờ đủ chữ ký', CANCELLED: 'Đã hủy', SUPERSEDED: 'Đã được thay thế', DRAFT: 'Bản nháp' } as Record<string, string>)[contract.status] ?? contract.status);
     field('Thời điểm kích hoạt', date(contract.activatedAt));
 
+    // Keep the signature table and verification hash together instead of
+    // allowing the last rows to spill into the footer or a new page.
+    document.addPage();
     document.moveDown(0.5);
     document.lineWidth(0.6).strokeColor('#bdc8d4').moveTo(52, document.y).lineTo(543, document.y).stroke();
     document.moveDown(0.6);
@@ -294,14 +314,26 @@ export class ContractPdfService {
     document.y = Math.max(leftEnd, rightEnd) + 12;
 
     document.font('RentLoop-Bold').fontSize(9).fillColor('#183b63').text('MÃ XÁC THỰC HỢP ĐỒNG');
-    document.font('RentLoop-Regular').fontSize(8.5).fillColor('#526274').text('Quét mã xác thực trong ứng dụng hoặc đối chiếu Contract Hash khi cần kiểm tra bản PDF này.');
+    document.font('RentLoop-Regular').fontSize(8.5).fillColor('#526274').text('Mã SHA-256 dưới đây xác định nội dung đã chốt của hợp đồng, không phải mã băm của file PDF. Thời gian hiển thị theo múi giờ Việt Nam (UTC+7).');
     document.font('RentLoop-Bold').fontSize(8.5).fillColor('#202a35').text(`Contract Hash: ${contract.contentHash}`);
-    document.font('RentLoop-Regular').fontSize(8.5).fillColor('#526274').text(`PDF SHA-256: ${createHash('sha256').update(contract.contentHash).digest('hex')}`);
-    document.font('RentLoop-Regular').fontSize(7.8).fillColor('#526274').text('Tài liệu được khởi tạo tự động và lưu trữ nguyên vẹn tại RentLoop Evidence Vault.');
+    document.font('RentLoop-Regular').fontSize(7.8).fillColor('#526274').text('Bản PDF được tạo từ nội dung đã chốt và các xác nhận ký được lưu trên RentLoop.');
 
-    document.on('pageAdded', () => {
-      document.font('RentLoop-Regular').fontSize(7.5).fillColor('#6c7a89').text('RentLoop - Hợp đồng thuê tài sản điện tử', 52, 805, { align: 'left' });
-    });
+    const bufferedPages = document.bufferedPageRange();
+    for (let pageIndex = 0; pageIndex < bufferedPages.count; pageIndex += 1) {
+      document.switchToPage(bufferedPages.start + pageIndex);
+      const currentX = document.x;
+      const currentY = document.y;
+      document
+        .font('RentLoop-Regular')
+        .fontSize(7.5)
+        .fillColor('#6c7a89')
+        .text(`RentLoop - Hợp đồng thuê tài sản điện tử | ${pageIndex + 1}/${bufferedPages.count}`, 52, 805, {
+          lineBreak: false,
+        });
+      document.x = currentX;
+      document.y = currentY;
+    }
+
     document.end();
     return pdf;
   }

@@ -34,6 +34,8 @@
       "favicon": "./assets/images/favicon-v2.png"
     },
     "plugins": [
+      "@config-plugins/react-native-pdf",
+      "@config-plugins/react-native-blob-util",
       "expo-router",
       [
         "expo-splash-screen",
@@ -63,7 +65,7 @@
       }
     },
     "runtimeVersion": {
-      "policy": "appVersion"
+      "policy": "fingerprint"
     },
     "updates": {
       "url": "https://u.expo.dev/c677627f-707a-4214-bdad-9e4b294f9e40"

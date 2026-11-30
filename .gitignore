@@ -4,6 +4,7 @@ node_modules/
 .corepack/
 .npm-cache/
 .tmp/
+/tmp/
 dist/
 coverage/
 .DS_Store
