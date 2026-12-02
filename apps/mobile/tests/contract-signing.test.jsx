@@ -46,7 +46,7 @@ test('requires rendered PDF and consent, signs the viewed hash, and fetches a si
   fireEvent.press(screen.getByRole('checkbox'));
   await act(async () => { fireEvent.press(screen.getByText('Xác nhận ký')); });
   await waitFor(() => expect(apiClient.post).toHaveBeenCalledWith('/rentals/rental/sign', expect.objectContaining({ signatureReference: hash })));
-  await screen.findByText('Bạn đã ký. Đang chờ bên còn lại xác nhận.');
+  await screen.findByText('Đang chờ bên còn lại xác nhận.');
   await waitFor(() => expect(apiClient.get.mock.calls.filter(([url]) => url.endsWith('contract.pdf')).length).toBeGreaterThan(1));
   expect(screen.queryByText('Xác nhận ký')).toBeNull();
 });

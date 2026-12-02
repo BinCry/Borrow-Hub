@@ -5,6 +5,7 @@ import {
   CalendarDays,
   CheckCircle2,
   ChevronLeft,
+  ChevronRight,
   Circle,
   Clock,
   CreditCard,
@@ -28,6 +29,7 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useQuery } from '@tanstack/react-query';
 import { EmptyState } from '../../components/ui/EmptyState';
+import { UserAvatar } from '../../components/UserAvatar';
 import {
   useApproveRental,
   useCancelRental,
@@ -73,11 +75,12 @@ const statusDescriptions: Record<RentalStatus, string> = {
 };
 
 const steps: { label: string; statuses: RentalStatus[] }[] = [
-  { label: 'Yêu cầu thuê', statuses: ['PENDING_OWNER'] },
-  { label: 'Chủ xác nhận', statuses: ['APPROVED', 'AWAITING_PAYMENT'] },
-  { label: 'Thanh toán', statuses: ['AWAITING_SIGNATURE'] },
-  { label: 'Ký hợp đồng', statuses: ['CONFIRMED', 'READY_FOR_HANDOVER'] },
-  { label: 'Bàn giao', statuses: ['ONGOING', 'RETURN_PENDING', 'OVERDUE'] },
+  { label: 'Yêu cầu thuê', statuses: [] },
+  { label: 'Chủ xác nhận', statuses: ['PENDING_OWNER'] },
+  { label: 'Thanh toán', statuses: ['APPROVED', 'AWAITING_PAYMENT'] },
+  { label: 'Ký hợp đồng', statuses: ['AWAITING_SIGNATURE'] },
+  { label: 'Bàn giao', statuses: ['CONFIRMED', 'READY_FOR_HANDOVER'] },
+  { label: 'Thuê và hoàn trả', statuses: ['ONGOING', 'RETURN_PENDING', 'OVERDUE', 'DISPUTED'] },
   { label: 'Hoàn tất', statuses: ['COMPLETED'] },
 ];
 
@@ -95,7 +98,6 @@ function formatDate(value: string) {
 
 function getStepIndex(status: RentalStatus) {
   if (status === 'DECLINED' || status === 'CANCELLED' || status === 'EXPIRED') return 0;
-  if (status === 'DISPUTED') return 4;
   const index = steps.findIndex((step) => step.statuses.includes(status));
   return index >= 0 ? index : 0;
 }
@@ -144,6 +146,7 @@ export default function RentalDetailScreen() {
   const currentUser = meQuery.data;
   const isOwner = rental.ownerId === currentUser.id;
   const isRenter = rental.renterId === currentUser.id;
+  const hasSignedContract = rental.contract?.signatures.some((signature) => signature.userId === currentUser.id);
   const isUpdating =
     approveMutation.isPending || declineMutation.isPending || cancelMutation.isPending;
 
@@ -191,16 +194,14 @@ export default function RentalDetailScreen() {
         }
       >
         <View className="rounded-2xl border border-border bg-surface p-4">
-          <View className="flex-row items-start justify-between">
-            <View className="min-w-0 flex-1 pr-3">
-              <Text className="text-xl font-extrabold text-text-primary">
-                {rental.asset?.title ?? 'Tài sản'}
-              </Text>
-              <Text className="mt-2 leading-6 text-text-secondary">
-                {statusDescriptions[rental.status]}
-              </Text>
-            </View>
+          <View className="items-start gap-2">
+            <Text className="text-xl font-bold text-text-primary">
+              {rental.asset?.title ?? 'Tài sản'}
+            </Text>
             <StatusBadge status={rental.status} />
+            <Text className="text-sm leading-5 text-text-secondary">
+              {statusDescriptions[rental.status]}
+            </Text>
           </View>
           <View className="mt-4 flex-row items-center rounded-xl bg-surface-secondary p-3">
             <CalendarDays size={19} color={colors.primary.DEFAULT} />
@@ -214,8 +215,6 @@ export default function RentalDetailScreen() {
             </View>
           </View>
         </View>
-
-        <Timeline status={rental.status} />
 
         {rental.status === 'RETURN_PENDING' && isOwner ? (
           <ActionButton
@@ -246,8 +245,8 @@ export default function RentalDetailScreen() {
         ) : null}
 
         <View className="mt-4 rounded-2xl border border-border bg-surface p-4">
-          <Text className="mb-3 text-xs font-extrabold text-text-secondary">
-            Thao tác
+          <Text className="mb-3 text-sm font-bold text-text-primary">
+            Bước tiếp theo
           </Text>
           {rental.status === 'PENDING_OWNER' && isOwner ? (
             <View className="flex-row gap-3">
@@ -282,9 +281,9 @@ export default function RentalDetailScreen() {
               disabled={false}
               onPress={() => router.push(`/rental/${id}/payment`)}
             />
-          ) : rental.status === 'AWAITING_SIGNATURE' ? (
+          ) : rental.status === 'AWAITING_SIGNATURE' && rental.contract && (isOwner || isRenter) ? (
             <ActionButton
-              label={rental.contract?.signatures.some((s) => s.userId === currentUser.id) ? 'Xem hợp đồng / Chờ bên còn lại ký' : 'Xem PDF và ký hợp đồng'}
+              label={hasSignedContract ? 'Xem hợp đồng' : 'Đọc và ký hợp đồng'}
               icon={FileSignature}
               tone="primary"
               disabled={false}
@@ -321,12 +320,22 @@ export default function RentalDetailScreen() {
               </Text>
             </View>
           )}
+          {hasSignedContract && rental.status === 'AWAITING_SIGNATURE' ? (
+            <Text className="mt-2 text-sm text-text-secondary">Bạn đã ký. Đang chờ bên còn lại xác nhận.</Text>
+          ) : null}
+          {rental.contract && rental.status !== 'AWAITING_SIGNATURE' ? (
+            <TouchableOpacity accessibilityRole="button" className="mt-3 min-h-11 flex-row items-center gap-2 border-t border-border pt-2"
+              onPress={() => router.push(`/rental/${id}/contract`)}>
+              <FileSignature size={17} color={colors.primary.dark} />
+              <Text className="flex-1 text-sm font-semibold text-primary-dark">
+                {rental.contract.status === 'ACTIVE' ? 'Xem hợp đồng đã ký' : 'Xem hợp đồng'}
+              </Text>
+              <ChevronRight size={17} color={colors.primary.dark} />
+            </TouchableOpacity>
+          ) : null}
         </View>
 
-        {rental.contract && rental.status !== 'AWAITING_SIGNATURE' ? (
-          <ActionButton label="Xem / Tải hợp đồng PDF" icon={FileSignature} tone="primary" disabled={false}
-            onPress={() => router.push(`/rental/${id}/contract`)} />
-        ) : null}
+        <Timeline status={rental.status} />
         <Section title="Tóm tắt thanh toán" icon={ReceiptText}>
           <InfoLine label="Phí thuê" value={formatMoney(rental.pricing.rentalFee, rental.currency)} />
           <InfoLine label="Phí dịch vụ" value={formatMoney(rental.pricing.serviceFee, rental.currency)} />
@@ -411,34 +420,35 @@ function Timeline({ status }: { status: RentalStatus }) {
 
   return (
     <View className="mt-4 rounded-2xl border border-border bg-surface p-4">
-      <Text className="mb-4 text-xs font-extrabold text-text-secondary">
+      <Text className="mb-3 text-sm font-bold text-text-primary">
         Tiến trình
       </Text>
       {steps.map((step, index) => {
         const done = index < currentStep || status === 'COMPLETED';
         const active = index === currentStep && status !== 'COMPLETED';
         return (
-          <View key={step.label} className="flex-row items-start">
+          <View key={step.label} className="flex-row items-start gap-3">
             <View className="items-center">
               {done ? (
-                <CheckCircle2 size={21} color={colors.primary.DEFAULT} />
+                <CheckCircle2 size={18} color={colors.primary.DEFAULT} />
               ) : active ? (
-                <Clock size={21} color={colors.warning} />
+                <Clock size={18} color={colors.primary.dark} />
               ) : (
-                <Circle size={21} color={colors.border} />
+                <Circle size={18} color={colors.border} />
               )}
               {index < steps.length - 1 ? (
-                <View className={`h-9 w-0.5 ${done ? 'bg-primary' : 'bg-border'}`} />
+                <View className={`h-4 w-px ${done ? 'bg-primary' : 'bg-border'}`} />
               ) : null}
             </View>
-            <View className="ml-3 min-h-12 flex-1">
+            <View className="flex-1 flex-row flex-wrap items-center gap-2">
               <Text
-                className={`font-bold ${
-                  done || active ? 'text-text-primary' : 'text-text-secondary'
+                className={`text-sm ${
+                  active ? 'font-bold text-primary-dark' : 'font-medium text-text-secondary'
                 }`}
               >
                 {step.label}
               </Text>
+              {active ? <Text className="rounded-full bg-primary-soft px-2 py-0.5 text-xs font-semibold text-primary-dark">Hiện tại</Text> : null}
             </View>
           </View>
         );
@@ -544,4 +554,3 @@ function ActionButton({
     </TouchableOpacity>
   );
 }
-import { UserAvatar } from '../../components/UserAvatar';

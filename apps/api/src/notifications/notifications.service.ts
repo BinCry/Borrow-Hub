@@ -237,6 +237,7 @@ export class NotificationsService {
         },
         include: {
           asset: true,
+          contract: { select: { snapshot: true } },
         },
       }),
       this.prisma.rentalRequest.findMany({
@@ -325,10 +326,11 @@ export class NotificationsService {
 
     let overdueCount = 0;
     for (const rental of overdueRentals) {
+      const snapshot = rental.contract?.snapshot as { terms?: { lateFeeRate?: number } } | undefined;
       const lateFee = this.calculateLateFee(
         rental.endAt,
         referenceDate,
-        lateFeeRate,
+        snapshot?.terms?.lateFeeRate ?? lateFeeRate,
       );
 
       if (rental.status !== RentalStatus.OVERDUE || rental.lateFee !== lateFee) {

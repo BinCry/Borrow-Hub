@@ -93,6 +93,9 @@ describe('RentalsService recordPayment', () => {
     systemConfig: {
       findUnique: jest.fn(),
     },
+    user: {
+      findMany: jest.fn(),
+    },
     $queryRaw: jest.fn(),
     $transaction: jest.fn(),
   };
@@ -147,6 +150,7 @@ describe('RentalsService recordPayment', () => {
       .mockResolvedValueOnce({ rental: { rentalFee: rental.rentalFee } })
       .mockResolvedValueOnce(pendingPayment);
     prisma.systemConfig.findUnique.mockResolvedValue(null);
+    prisma.user.findMany.mockResolvedValue([]);
     prisma.$transaction.mockImplementation(
       async (callback: (tx: typeof prisma) => unknown) => callback(prisma),
     );
@@ -185,10 +189,10 @@ describe('RentalsService recordPayment', () => {
     });
     expect(prisma.rentalContract.upsert).toHaveBeenCalledWith(expect.objectContaining({
       create: expect.objectContaining({
-        version: 2,
+        version: 3,
         snapshot: expect.objectContaining({
-          version: 2,
-          payment: { provider: PaymentProvider.SANDBOX },
+          version: 3,
+          payment: expect.objectContaining({ provider: PaymentProvider.SANDBOX, confirmedAt: expect.any(String) }),
           rental: expect.objectContaining({
             rentalFee: rental.rentalFee, platformFee: rental.serviceFee,
             deliveryFee: rental.deliveryFee, totalAmount: pendingPayment.amount,
@@ -298,15 +302,29 @@ describe('RentalsService recordPayment', () => {
       .mockResolvedValueOnce({ rental: { rentalFee: rent } })
       .mockResolvedValueOnce(payment);
     prisma.rentalRequest.findUnique.mockResolvedValue(paidRental);
+    prisma.user.findMany.mockResolvedValue([
+      {
+        id: paidRental.ownerId,
+        verification: { verificationStatus: 'VERIFIED', maskedDocumentNumber: '********3812' },
+        addresses: [{ addressLine: '22 Nguyễn Trãi', ward: null, district: 'Quận 5', city: 'TP. Hồ Chí Minh' }],
+      },
+      { id: paidRental.renterId, verification: null, addresses: [] },
+    ]);
 
     await service.settleVerifiedPayment(payment.id, 'sepay:verified-payment');
     const { create } = prisma.rentalContract.upsert.mock.calls[0][0];
     expect(create.contractNumber).toMatch(/^BH-\d{8}-[A-Z0-9]+$/);
     expect(create.snapshot).toEqual(expect.objectContaining({
       bookingId: paidRental.id,
-      owner: expect.objectContaining({ id: paidRental.ownerId, fullName: ownerName }),
-      renter: expect.objectContaining({ id: paidRental.renterId, fullName: renterName }),
-      payment: { provider: PaymentProvider.SEPAY },
+      owner: expect.objectContaining({
+        id: paidRental.ownerId, fullName: ownerName, maskedIdentity: '•••• 3812',
+        contactAddress: '22 Nguyễn Trãi, Quận 5, TP. Hồ Chí Minh', verificationStatus: 'VERIFIED',
+      }),
+      renter: expect.objectContaining({ id: paidRental.renterId, fullName: renterName, maskedIdentity: null }),
+      payment: expect.objectContaining({
+        provider: PaymentProvider.SEPAY, transactionId: 'sepay:verified-payment', confirmedAt: expect.any(String),
+      }),
+      terms: expect.objectContaining({ fullRefundHours: 24, partialRefundPercent: 50, lateFeeRate: 0 }),
       rental: expect.objectContaining({
         rentalFee: rent, platformFee: fee, deliveryFee: delivery,
         totalAmount: payment.amount, currency: payment.currency,

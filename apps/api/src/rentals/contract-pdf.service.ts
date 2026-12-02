@@ -2,8 +2,20 @@ import { Injectable } from '@nestjs/common';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { drawContractV2 } from './contract-pdf-v2';
+import { drawContractV3 } from './contract-pdf-v3';
 
-export const RENTAL_CONTRACT_VERSION = 2;
+export const RENTAL_CONTRACT_VERSION = 3;
+
+type ContractParty = {
+  id: string;
+  fullName: string;
+  dateOfBirth?: string | null;
+  email?: string;
+  phone?: string;
+  verificationStatus?: string | null;
+  maskedIdentity?: string | null;
+  contactAddress?: string | null;
+};
 
 export type ContractSnapshot = {
   contractCode?: string;
@@ -11,35 +23,35 @@ export type ContractSnapshot = {
   bookingId?: string;
   createdAtTimestamp?: string;
   legalBasis?: string[];
-  owner: {
-    id: string;
-    fullName: string;
-    dateOfBirth?: string | null;
-    email?: string;
-    phone?: string;
-  };
-  renter: {
-    id: string;
-    fullName: string;
-    dateOfBirth?: string | null;
-    email?: string;
-    phone?: string;
-  };
+  owner: ContractParty;
+  renter: ContractParty;
   platform?: {
+    name?: string;
     role: string;
     certifiedPartner: boolean;
+    legalEntityName?: string | null;
+    businessRegistrationNumber?: string | null;
+    legalEntityAddress?: string | null;
+    supportEmail?: string | null;
+    supportPhone?: string | null;
+    partnerLegalName?: string | null;
+    partnerTaskId?: string | null;
   };
   asset: {
     id: string;
     title: string;
+    brand?: string | null;
+    model?: string | null;
     serialNumber?: string | null;
     condition?: string;
     estimatedFmv?: number;
+    usageInstructions?: string | null;
     accessories?: { name: string; quantity: number; description?: string | null }[];
     assetPassport?: {
       id: string;
       version: number;
       conditionSnapshot: unknown;
+      createdAt?: string;
     } | null;
   };
   rental: {
@@ -57,12 +69,43 @@ export type ContractSnapshot = {
     currency?: string;
     deliveryMethod?: string | null;
     routingMode?: string;
+    pickupLocation?: string | null;
+    settlement?: {
+      status?: string | null;
+      scheduledAt?: string | null;
+      paidAt?: string | null;
+    };
   };
-  payment?: { provider: string };
+  payment?: {
+    provider: string;
+    transactionId?: string;
+    confirmedAt?: string;
+    status?: string;
+  };
+  terms?: {
+    fullRefundHours: number;
+    partialRefundPercent: number;
+    lateFeeRate: number;
+    listingCancellationPolicy?: string | null;
+    cancellationPolicyName?: string | null;
+    cancellationPolicyVersion?: string | null;
+    damagePolicyName?: string | null;
+    damagePolicyVersion?: string | null;
+    snapshotTimestamp?: string | null;
+    snapshotId?: string | null;
+  };
   chainOfCustody?: {
     checkpointIds: string[];
     requiredStages: string[];
     evidenceCount: number;
+    confirmedEvents?: {
+      stage: string;
+      id: string;
+      at: string;
+      evidenceIds: string[];
+      fromTo?: string | null;
+      location?: string | null;
+    }[];
   };
   riskPolicy?: {
     naturalWearExcluded: boolean;
@@ -88,6 +131,7 @@ export type ContractPdfInput = {
   activatedAt?: Date | null;
   snapshot: unknown;
   signatures: {
+    id?: string;
     userId: string;
     signatureMethod: string;
     signedAt: Date;
@@ -137,8 +181,14 @@ export class ContractPdfService {
       document.on('error', reject);
     });
 
-    // Version 1 preserves the terms originally presented to existing signers.
-    if (contract.version === RENTAL_CONTRACT_VERSION) {
+    if (contract.version === 3) {
+      drawContractV3(document, contract, snapshot);
+      document.end();
+      return pdf;
+    }
+
+    // The version on each issued contract controls its original terms.
+    if (contract.version === 2) {
       drawContractV2(document, contract, snapshot);
       document.end();
       return pdf;

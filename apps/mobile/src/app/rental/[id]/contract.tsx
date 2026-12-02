@@ -1,7 +1,8 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useLocalSearchParams, useRouter } from 'expo-router';
+import { AlertCircle, ArrowRight, Check, CheckCircle2, ChevronLeft, Clock, Download, FileSignature, FileText, RefreshCcw } from 'lucide-react-native';
 import { useRef, useState } from 'react';
-import { ActivityIndicator, Platform, Text, TouchableOpacity, View } from 'react-native';
+import { ActivityIndicator, Platform, Text, TouchableOpacity, useWindowDimensions, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import * as FileSystem from 'expo-file-system/legacy';
 import * as Sharing from 'expo-sharing';
@@ -20,6 +21,7 @@ const labels: Record<string, string> = {
 export default function ContractScreen() {
   const { id = '' } = useLocalSearchParams<{ id: string }>();
   const router = useRouter();
+  const { width } = useWindowDimensions();
   const client = useQueryClient();
   const rental = useRental(id, true);
   const me = useQuery({ queryKey: ['me'], queryFn: async () => (await apiClient.get<User>('/auth/me')).data });
@@ -29,6 +31,7 @@ export default function ContractScreen() {
   const [loaded, setLoaded] = useState('');
   const [agreed, setAgreed] = useState('');
   const [error, setError] = useState('');
+  const [failedPreview, setFailedPreview] = useState('');
   const [exporting, setExporting] = useState(false);
   const submitting = useRef(false);
   const pdf = useQuery({
@@ -46,6 +49,7 @@ export default function ContractScreen() {
     },
   });
   const documentKey = `${revision}:${pdf.dataUpdatedAt}`;
+  const previewFailed = failedPreview === documentKey;
   const hasSigned = Boolean(contract?.signatures.some((s) => s.userId === me.data?.id));
   const isParty = Boolean(me.data && rental.data && [rental.data.ownerId, rental.data.renterId].includes(me.data.id));
   const canSign = isParty && !hasSigned && rental.data?.status === 'AWAITING_SIGNATURE' && contract?.status === 'PENDING_SIGNATURE';
@@ -68,7 +72,7 @@ export default function ContractScreen() {
     onSettled: () => { submitting.current = false; },
   });
   const refresh = () => {
-    setLoaded(''); setAgreed(''); setError('');
+    setLoaded(''); setAgreed(''); setError(''); setFailedPreview('');
     void rental.refetch(); void me.refetch(); if (contract) void pdf.refetch();
   };
   const exportPdf = async () => {
@@ -92,38 +96,134 @@ export default function ContractScreen() {
     finally { setExporting(false); }
   };
 
-  return <SafeAreaView className="flex-1 bg-background" edges={['top', 'bottom']}>
-    <View className="border-b border-border bg-surface p-4">
-      <TouchableOpacity accessibilityRole="button" onPress={() => router.back()}><Text className="font-bold text-primary">Quay lại</Text></TouchableOpacity>
-      <Text className="mt-2 text-lg font-extrabold text-text-primary">Hợp đồng điện tử</Text>
-      <Text className="text-text-secondary">{contract ? `${contract.contractNumber} · ${labels[contract.status] ?? contract.status}` : 'Hợp đồng chưa sẵn sàng'}</Text>
-      <View className="mt-3 flex-row gap-5">
-        <TouchableOpacity accessibilityRole="button" disabled={sign.isPending} onPress={refresh}><Text className="font-bold text-primary">Tải lại</Text></TouchableOpacity>
-        <TouchableOpacity accessibilityRole="button" disabled={!pdf.data || pdf.isFetching || pdf.isError || exporting || sign.isPending} onPress={() => void exportPdf()}><Text className="font-bold text-primary">{exporting ? 'Đang xuất...' : 'Tải / Chia sẻ PDF'}</Text></TouchableOpacity>
+  const active = contract?.status === 'ACTIVE';
+  const waiting = contract?.status === 'PENDING_SIGNATURE' && hasSigned;
+  const busy = rental.isLoading || me.isLoading || (pdf.isFetching && !pdf.data);
+  const dataError = pdf.isError || rental.isError || me.isError;
+  const checked = agreed === documentKey;
+  const consentDisabled = loaded !== documentKey || pdf.isFetching || dataError || previewFailed || sign.isPending;
+  const signDisabled = !ready || sign.isPending;
+  const exportDisabled = !pdf.data || pdf.isFetching || pdf.isError || exporting || sign.isPending;
+  const signedCount = rental.data && contract
+    ? [rental.data.ownerId, rental.data.renterId].filter((userId) => contract.signatures.some((s) => s.userId === userId)).length
+    : 0;
+  const statusText = contract?.status === 'PENDING_SIGNATURE' && signedCount > 0
+    ? `${signedCount}/2 đã ký`
+    : contract ? labels[contract.status] ?? contract.status : '';
+  const previewMessage = previewFailed
+    ? 'Không thể hiển thị PDF. Vui lòng tải lại.'
+    : 'Không thể tải hợp đồng. Vui lòng bấm Tải lại.';
+
+  return (
+    <SafeAreaView className="flex-1 bg-background" edges={['top', 'bottom']}>
+      <View className="border-b border-border bg-surface px-4 pb-3 pt-2">
+        <View className="flex-row items-center gap-2">
+          <TouchableOpacity accessibilityRole="button" accessibilityLabel="Quay lại" onPress={() => router.back()}
+            className="h-11 w-11 items-center justify-center rounded-full bg-surface-secondary">
+            <ChevronLeft size={22} color={colors.text.primary} />
+          </TouchableOpacity>
+          <Text accessibilityRole="header" numberOfLines={1}
+            className={`flex-1 font-bold text-text-primary ${width < 360 ? 'text-[15px]' : 'text-lg'}`}>Hợp đồng điện tử</Text>
+          <TouchableOpacity accessibilityRole="button" accessibilityLabel="Tải / Chia sẻ PDF" disabled={exportDisabled}
+            onPress={() => void exportPdf()} className={`h-11 w-11 items-center justify-center rounded-full border border-border${exportDisabled ? ' opacity-50' : ''}`}>
+            {exporting ? <ActivityIndicator size="small" color={colors.primary.dark} /> : <Download size={19} color={colors.primary.dark} />}
+          </TouchableOpacity>
+          <TouchableOpacity accessibilityRole="button" accessibilityLabel="Tải lại" disabled={sign.isPending}
+            onPress={refresh} className="h-11 w-11 items-center justify-center rounded-full border border-border">
+            <RefreshCcw size={17} color={colors.primary.dark} />
+          </TouchableOpacity>
+        </View>
+        {contract ? (
+          <View className="mt-2 flex-row flex-wrap items-center gap-x-3 gap-y-1">
+            <Text className="text-xs font-medium text-text-secondary" selectable>{contract.contractNumber}</Text>
+            <View className={`flex-row items-center gap-1 rounded-full px-2.5 py-1 ${active ? 'bg-primary-soft' : 'bg-surface-secondary'}`}>
+              {active ? <CheckCircle2 size={13} color={colors.primary.dark} /> : <Clock size={13} color={colors.text.secondary} />}
+              <Text className={`text-xs font-semibold ${active ? 'text-primary-dark' : 'text-text-secondary'}`}>{statusText}</Text>
+            </View>
+          </View>
+        ) : null}
       </View>
-    </View>
-    {pdf.isFetching || rental.isLoading || me.isLoading ? <ActivityIndicator accessibilityLabel="Đang tải PDF" color={colors.primary.DEFAULT} /> : null}
-    {error || pdf.isError || rental.isError || me.isError ? <Text accessibilityRole="alert" className="p-4 text-danger">{error || 'Không thể tải hợp đồng. Vui lòng bấm Tải lại.'}</Text> : null}
-    <View className="flex-1">
-      {pdf.data && !pdf.isError ? <ContractPdfPreview key={documentKey} base64={pdf.data.base64}
-        onLoad={() => setLoaded(documentKey)} onError={() => { setLoaded(''); setAgreed(''); setError('Không thể hiển thị PDF. Vui lòng tải lại.'); }} /> : null}
-    </View>
-    <View className="border-t border-border bg-surface p-4">
-      {canSign ? <>
-        <Text className="mb-2 text-text-secondary">Khi xác nhận, họ tên của bạn sẽ được ghi vào phần chữ ký trên PDF.</Text>
-        <TouchableOpacity accessibilityRole="checkbox" accessibilityState={{ checked: agreed === documentKey, disabled: loaded !== documentKey }}
-          disabled={loaded !== documentKey || pdf.isFetching || sign.isPending} onPress={() => setAgreed(agreed === documentKey ? '' : documentKey)}>
-          <Text className="mb-3 text-text-primary">{agreed === documentKey ? '☑' : '☐'} Tôi đã đọc PDF và đồng ý với nội dung hợp đồng.</Text>
-        </TouchableOpacity>
-        <TouchableOpacity accessibilityRole="button" accessibilityState={{ disabled: !ready || sign.isPending }} disabled={!ready || sign.isPending}
-          className={`rounded-xl p-4 ${ready && !sign.isPending ? 'bg-primary' : 'bg-gray-300'}`}
-          onPress={() => { if (!submitting.current) { submitting.current = true; sign.mutate(); } }}>
-          <Text className="text-center font-bold text-white">{sign.isPending ? 'Đang ký...' : 'Xác nhận ký'}</Text>
-        </TouchableOpacity>
-      </> : <>
-        <Text className="mb-3 text-text-primary">{hasSigned ? (contract?.status === 'ACTIVE' ? 'Hai bên đã ký. Bạn có thể tiếp tục quy trình thuê.' : contract?.status === 'PENDING_SIGNATURE' ? 'Bạn đã ký. Đang chờ bên còn lại xác nhận.' : 'Chữ ký của bạn đã được ghi nhận; xem trạng thái hợp đồng ở trên.') : 'Hợp đồng hiện không yêu cầu chữ ký của bạn.'}</Text>
-        <TouchableOpacity accessibilityRole="button" className="rounded-xl bg-primary p-4" onPress={() => router.replace(`/rental/${id}`)}><Text className="text-center font-bold text-white">Tiếp tục đến đơn thuê</Text></TouchableOpacity>
-      </>}
-    </View>
-  </SafeAreaView>;
+
+      {error && !previewFailed && !dataError ? (
+        <View className="flex-row items-center gap-2 border-b border-danger/20 bg-danger/10 px-4 py-3">
+          <AlertCircle size={18} color={colors.danger} />
+          <Text accessibilityRole="alert" className="flex-1 text-sm leading-5 text-text-primary">{error}</Text>
+        </View>
+      ) : null}
+
+      <View className="flex-1">
+        {dataError || previewFailed ? (
+          <View className="flex-1 items-center justify-center px-6">
+            <View className="w-full max-w-sm items-center rounded-2xl border border-border bg-surface p-6">
+              <AlertCircle size={28} color={colors.danger} />
+              <Text accessibilityRole="alert" className="mt-3 text-center leading-6 text-text-primary">{previewMessage}</Text>
+              <TouchableOpacity accessibilityRole="button" accessibilityLabel="Thử lại" onPress={refresh}
+                className="mt-4 min-h-11 items-center justify-center rounded-xl bg-primary-soft px-5">
+                <Text className="font-semibold text-primary-dark">Thử lại</Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        ) : busy ? (
+          <View className="flex-1 items-center justify-center gap-3">
+            <ActivityIndicator accessibilityLabel="Đang tải PDF" color={colors.primary.DEFAULT} />
+            <Text className="text-sm text-text-secondary">Đang tải hợp đồng…</Text>
+          </View>
+        ) : pdf.data ? (
+          <ContractPdfPreview key={documentKey} base64={pdf.data.base64}
+            onLoad={() => setLoaded(documentKey)}
+            onError={() => { setLoaded(''); setAgreed(''); setFailedPreview(documentKey); }} />
+        ) : (
+          <View className="flex-1 items-center justify-center gap-3 px-6">
+            <FileText size={32} color={colors.primary.DEFAULT} />
+            <Text className="text-center font-semibold text-text-primary">Hợp đồng chưa sẵn sàng</Text>
+          </View>
+        )}
+      </View>
+
+      <View className="border-t border-border bg-surface px-4 pb-3 pt-3">
+        <View className="mx-auto w-full max-w-xl gap-2.5">
+          {canSign ? (
+            <>
+              <TouchableOpacity accessibilityRole="checkbox" accessibilityState={{ checked, disabled: consentDisabled }}
+                disabled={consentDisabled} onPress={() => setAgreed(checked ? '' : documentKey)}
+                className={`min-h-11 flex-row items-center gap-3 rounded-xl border px-3 py-2 ${checked ? 'border-primary bg-primary-soft' : 'border-border bg-background'}`}>
+                <View className={`h-5 w-5 items-center justify-center rounded-md border ${checked ? 'border-primary-dark bg-primary-dark' : 'border-primary bg-surface'}`}>
+                  {checked ? <Check size={14} color={colors.surface} /> : null}
+                </View>
+                <Text className={`flex-1 text-sm font-medium leading-5 ${consentDisabled ? 'text-text-secondary' : 'text-text-primary'}`}>
+                  Tôi đã đọc và đồng ý với hợp đồng.
+                </Text>
+              </TouchableOpacity>
+              <TouchableOpacity accessibilityRole="button" accessibilityState={{ disabled: signDisabled }} disabled={signDisabled}
+                className={`min-h-12 flex-row items-center justify-center gap-2 rounded-xl px-4 ${signDisabled ? 'bg-surface-secondary' : 'bg-primary-dark'}`}
+                onPress={() => { if (!submitting.current) { submitting.current = true; sign.mutate(); } }}>
+                {sign.isPending ? <ActivityIndicator size="small" color={colors.primary.dark} /> : <FileSignature size={18} color={signDisabled ? colors.text.secondary : colors.surface} />}
+                <Text className={`font-bold ${signDisabled ? 'text-text-secondary' : 'text-white'}`}>{sign.isPending ? 'Đang ký...' : 'Xác nhận ký'}</Text>
+              </TouchableOpacity>
+            </>
+          ) : (
+            <>
+              {hasSigned ? (
+                <View className={`flex-row items-center gap-2.5 rounded-xl px-3 py-2.5 ${active ? 'bg-primary-soft' : 'bg-surface-secondary'}`}>
+                  {waiting ? <Clock size={20} color={colors.text.secondary} /> : <CheckCircle2 size={20} color={colors.primary.dark} />}
+                  <View className="flex-1">
+                    <Text className="font-bold text-text-primary">{active ? 'Đã ký đủ hai bên' : 'Bạn đã ký'}</Text>
+                    <Text className="mt-0.5 text-xs leading-4 text-text-secondary">
+                      {active ? 'Xem bước tiếp theo trong đơn thuê.'
+                        : waiting ? 'Đang chờ bên còn lại xác nhận.' : 'Chữ ký của bạn đã được ghi nhận.'}
+                    </Text>
+                  </View>
+                </View>
+              ) : contract && !busy ? <Text className="text-sm text-text-secondary">Hợp đồng hiện không yêu cầu chữ ký của bạn.</Text> : null}
+              <TouchableOpacity accessibilityRole="button" onPress={() => router.replace(`/rental/${id}`)}
+                className={`min-h-12 flex-row items-center justify-center gap-2 rounded-xl border px-4 ${active ? 'border-primary-dark bg-primary-dark' : 'border-border bg-surface'}`}>
+                <Text className={`font-bold ${active ? 'text-white' : 'text-primary-dark'}`}>{active ? 'Tiếp tục đến đơn thuê' : 'Về đơn thuê'}</Text>
+                <ArrowRight size={17} color={active ? colors.surface : colors.primary.dark} />
+              </TouchableOpacity>
+            </>
+          )}
+        </View>
+      </View>
+    </SafeAreaView>
+  );
 }

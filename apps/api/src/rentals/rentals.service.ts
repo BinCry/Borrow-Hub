@@ -35,7 +35,8 @@ import { PrismaService } from '../database/prisma.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { RiskService } from '../risk/risk.service';
 import { TrustScoreService } from '../trust-score/trust-score.service';
-import { ContractPdfService, RENTAL_CONTRACT_VERSION } from './contract-pdf.service';
+import { ContractPdfService, RENTAL_CONTRACT_VERSION, type ContractSnapshot } from './contract-pdf.service';
+import { contractV3LegalBasis } from './contract-pdf-v3-terms';
 import {
   ApproveRentalDto,
   CancelRentalDto,
@@ -796,11 +797,40 @@ export class RentalsService {
       }
 
       const contractNumber = this.generateContractNumber(rental.id);
+      const paidAt = new Date();
+      const [parties, cancellation, lateFeeRate] = await Promise.all([
+        tx.user.findMany({
+          where: { id: { in: [rental.ownerId, rental.renterId] } },
+          select: {
+            id: true,
+            verification: { select: { verificationStatus: true, maskedDocumentNumber: true } },
+            addresses: {
+              where: { isDefault: true },
+              orderBy: [{ updatedAt: 'desc' }, { id: 'asc' }],
+              take: 1,
+              select: { addressLine: true, ward: true, district: true, city: true },
+            },
+          },
+        }),
+        this.getRentalCancellationPolicy(),
+        this.getNumericConfig('late_fee_rate', 0),
+      ]);
+      const identity = new Map(parties.map((party) => {
+        const lastDigits = party.verification?.maskedDocumentNumber?.replace(/\D/g, '').slice(-4);
+        const address = party.addresses[0];
+        return [party.id, {
+          verificationStatus: party.verification?.verificationStatus ?? 'NOT_STARTED',
+          maskedIdentity: lastDigits?.length === 4 ? `•••• ${lastDigits}` : null,
+          contactAddress: address ? [address.addressLine, address.ward, address.district, address.city].filter(Boolean).join(', ') : null,
+        }] as const;
+      }));
       const contractSnapshot = this.buildContractSnapshot(
         rental,
         contractNumber,
         commissionAmount,
-        payment,
+        { ...payment, transactionId: providerTransactionId, paidAt },
+        identity,
+        { ...cancellation, lateFeeRate, listingCancellationPolicy: rental.asset.cancellationPolicy },
       );
       const contractHash = createHash('sha256')
         .update(JSON.stringify(contractSnapshot))
@@ -811,7 +841,7 @@ export class RentalsService {
         data: {
           providerTransactionId,
           status: PaymentStatus.SUCCESS,
-          paidAt: new Date(),
+          paidAt,
           ...(paymentMetadata ? { metadata: paymentMetadata } : {}),
         },
       });
@@ -2013,6 +2043,14 @@ export class RentalsService {
     return config ? Number(config.value) : fallback;
   }
 
+  private async getRentalCancellationPolicy() {
+    const [fullRefundHours, partialRefundPercent] = await Promise.all([
+      this.getNumericConfig('renter_cancel_full_refund_hours', 24),
+      this.getNumericConfig('renter_cancel_partial_refund_percent', 50),
+    ]);
+    return { fullRefundHours, partialRefundPercent };
+  }
+
   private async computeCancellationOutcome(
     rental: Awaited<ReturnType<RentalsService['findAccessibleRental']>>,
     currentUser: AuthenticatedUser,
@@ -2042,14 +2080,8 @@ export class RentalsService {
       };
     }
 
-    const fullRefundHours = await this.getNumericConfig(
-      'renter_cancel_full_refund_hours',
-      24,
-    );
-    const partialRefundPercent = await this.getNumericConfig(
-      'renter_cancel_partial_refund_percent',
-      50,
-    );
+    const frozenTerms = (rental.contract?.snapshot as ContractSnapshot | undefined)?.terms;
+    const { fullRefundHours, partialRefundPercent } = frozenTerms ?? await this.getRentalCancellationPolicy();
 
     if (!payment) {
       return {
@@ -2099,7 +2131,9 @@ export class RentalsService {
     rental: Awaited<ReturnType<RentalsService['findAccessibleRental']>>,
     contractNumber: string,
     ownerCommissionAmount: number,
-    payment: { provider: PaymentProvider; amount: number; currency: string },
+    payment: { provider: PaymentProvider; amount: number; currency: string; transactionId: string; paidAt: Date },
+    identity: ReadonlyMap<string, Pick<ContractSnapshot['owner'], 'verificationStatus' | 'maskedIdentity' | 'contactAddress'>>,
+    terms: NonNullable<ContractSnapshot['terms']>,
   ) {
     const latestPassport = rental.asset.passports?.[0] ?? null;
     const durationInDays = Math.ceil(
@@ -2115,17 +2149,15 @@ export class RentalsService {
       contractCode: contractNumber,
       version: RENTAL_CONTRACT_VERSION,
       bookingId: rental.id,
-      createdAtTimestamp: new Date().toISOString(),
-      legalBasis: [
-        'Bộ luật Dân sự số 91/2015/QH13',
-        'Luật Giao dịch điện tử số 20/2023/QH15',
-      ],
+      createdAtTimestamp: payment.paidAt.toISOString(),
+      legalBasis: contractV3LegalBasis,
       owner: {
         id: rental.owner.id,
         fullName: rental.owner.fullName,
         dateOfBirth: rental.owner.dateOfBirth?.toISOString() ?? null,
         email: rental.owner.email,
         phone: rental.owner.phone,
+        ...identity.get(rental.owner.id),
       },
       renter: {
         id: rental.renter.id,
@@ -2133,18 +2165,29 @@ export class RentalsService {
         dateOfBirth: rental.renter.dateOfBirth?.toISOString() ?? null,
         email: rental.renter.email,
         phone: rental.renter.phone,
+        ...identity.get(rental.renter.id),
       },
       platform: {
         name: 'RentLoop',
         role: 'Nền tảng kết nối, quản trị rủi ro và lưu trữ bằng chứng; không phải bên trực tiếp cho thuê tài sản.',
         certifiedPartner: rental.deliveryMethod?.toUpperCase() === 'PARTNER',
+        legalEntityName: this.configService?.get<string>('PLATFORM_LEGAL_NAME') ?? null,
+        businessRegistrationNumber: this.configService?.get<string>('PLATFORM_BUSINESS_ID') ?? null,
+        legalEntityAddress: this.configService?.get<string>('PLATFORM_LEGAL_ADDRESS') ?? null,
+        supportEmail: this.configService?.get<string>('SUPPORT_EMAIL') ?? null,
+        supportPhone: this.configService?.get<string>('SUPPORT_PHONE') ?? null,
+        partnerLegalName: null,
+        partnerTaskId: null,
       },
       asset: {
         id: rental.asset.id,
         title: rental.asset.title,
+        brand: rental.asset.brand,
+        model: rental.asset.model,
         serialNumber: rental.asset.serialNumber,
         condition: rental.asset.condition,
         estimatedFmv: rental.asset.estimatedValue,
+        usageInstructions: rental.asset.usageInstructions,
         accessories: (rental.asset.accessories ?? []).map((accessory) => ({
           name: accessory.name,
           quantity: accessory.quantity,
@@ -2155,6 +2198,7 @@ export class RentalsService {
               id: latestPassport.id,
               version: latestPassport.version,
               conditionSnapshot: latestPassport.conditionSnapshot,
+              createdAt: latestPassport.createdAt.toISOString(),
             }
           : null,
       },
@@ -2163,8 +2207,7 @@ export class RentalsService {
         endAt: rental.endAt.toISOString(),
         totalDays: durationInDays,
         rentalFee: rental.rentalFee,
-        ownerNetEarnings:
-          rental.payout?.netAmount ?? rental.rentalFee - ownerCommissionAmount,
+        ownerNetEarnings: rental.rentalFee - ownerCommissionAmount,
         partnerTaskFee:
           rental.deliveryMethod?.toUpperCase() === 'PARTNER'
             ? rental.deliveryFee
@@ -2177,12 +2220,46 @@ export class RentalsService {
         currency: payment.currency,
         deliveryMethod: rental.deliveryMethod,
         routingMode,
+        pickupLocation: [rental.asset.meetingPoint, rental.asset.ward, rental.asset.district, rental.asset.city].filter(Boolean).join(', ') || null,
+        settlement: rental.payout ? {
+          status: rental.payout.status,
+          scheduledAt: rental.payout.scheduledAt?.toISOString() ?? null,
+          paidAt: rental.payout.paidAt?.toISOString() ?? null,
+        } : undefined,
       },
-      payment: { provider: payment.provider },
+      payment: {
+        provider: payment.provider,
+        transactionId: payment.transactionId,
+        confirmedAt: payment.paidAt.toISOString(),
+        status: 'SUCCESS',
+      },
+      terms: {
+        ...terms,
+        cancellationPolicyName: rental.asset.cancellationPolicy
+          ? 'Chính sách hủy theo bài đăng'
+          : 'Chính sách hủy và hoàn tiền RentLoop',
+        cancellationPolicyVersion: 'Cấu hình tại thời điểm tạo hợp đồng',
+        damagePolicyName: 'Chính sách hư hỏng và mất mát RentLoop',
+        damagePolicyVersion: 'Theo Điều 7 và Phụ lục 4',
+        snapshotTimestamp: payment.paidAt.toISOString(),
+        snapshotId: contractNumber,
+      },
       chainOfCustody: {
         checkpointIds: (rental.handovers ?? []).map((handover) => handover.id),
         requiredStages: ['T0', 'T1', 'T2', 'T3', 'T4'],
         evidenceCount: (rental.evidences ?? []).length,
+        confirmedEvents: (rental.handovers ?? []).flatMap((handover) =>
+          handover.status === HandoverStatus.CONFIRMED && handover.confirmedAt ? [{
+            stage: handover.type === HandoverType.DELIVERY ? 'T1' : 'T4',
+            id: handover.id,
+            at: handover.confirmedAt.toISOString(),
+            evidenceIds: handover.evidences.map((evidence) => evidence.id),
+            fromTo: handover.type === HandoverType.DELIVERY
+              ? `${rental.owner.fullName} → ${rental.renter.fullName}`
+              : `${rental.renter.fullName} → ${handover.partnerId ? `Certified Partner (${handover.partnerId})` : rental.owner.fullName}`,
+            location: [rental.asset.meetingPoint, rental.asset.ward, rental.asset.district, rental.asset.city].filter(Boolean).join(', ') || null,
+          }] : [],
+        ),
       },
       riskPolicy: {
         naturalWearExcluded: true,
