@@ -3,7 +3,6 @@ import * as ImagePicker from 'expo-image-picker';
 import { useState } from 'react';
 import {
   ActivityIndicator,
-  Alert,
   ScrollView,
   Text,
   TouchableOpacity,
@@ -41,6 +40,19 @@ type AiAnalysis = {
   limitations: string[];
 };
 
+function appendImage(formData: FormData, image: PickedImage, fallbackName: string) {
+  if (image.file) {
+    formData.append('images', image.file);
+    return;
+  }
+
+  formData.append('images', {
+    uri: image.uri,
+    name: image.fileName ?? fallbackName,
+    type: image.mimeType ?? 'image/jpeg',
+  } as unknown as Blob);
+}
+
 export default function AiDisputeDemoScreen() {
   const router = useRouter();
   const [beforeImage, setBeforeImage] = useState<PickedImage | null>(null);
@@ -48,6 +60,7 @@ export default function AiDisputeDemoScreen() {
   const [reviewState, setReviewState] = useState<ReviewState>('idle');
   const [decision, setDecision] = useState<Decision>(null);
   const [analysis, setAnalysis] = useState<AiAnalysis | null>(null);
+  const [analysisError, setAnalysisError] = useState<string | null>(null);
 
   const pickImage = async (target: 'before' | 'after') => {
     const result = await ImagePicker.launchImageLibraryAsync({
@@ -60,27 +73,18 @@ export default function AiDisputeDemoScreen() {
     setReviewState('idle');
     setAnalysis(null);
     setDecision(null);
+    setAnalysisError(null);
   };
 
   const analyzeImages = async () => {
-    if (!beforeImage || !afterImage) {
-      Alert.alert('Thiếu ảnh đối chiếu', 'Hãy chọn đủ ảnh trước khi thuê và sau khi thuê.');
-      return;
-    }
+    if (!beforeImage || !afterImage || reviewState === 'analyzing') return;
     setReviewState('analyzing');
     setDecision(null);
+    setAnalysisError(null);
     try {
       const formData = new FormData();
-      formData.append('images', {
-        uri: beforeImage.uri,
-        name: beforeImage.fileName ?? 'before.jpg',
-        type: beforeImage.mimeType ?? 'image/jpeg',
-      } as unknown as Blob);
-      formData.append('images', {
-        uri: afterImage.uri,
-        name: afterImage.fileName ?? 'after.jpg',
-        type: afterImage.mimeType ?? 'image/jpeg',
-      } as unknown as Blob);
+      appendImage(formData, beforeImage, 'before.jpg');
+      appendImage(formData, afterImage, 'after.jpg');
       const response = await apiClient.post<AiAnalysis>('/disputes/ai-analyze', formData, {
         headers: { 'Content-Type': 'multipart/form-data' },
         timeout: 210_000,
@@ -89,10 +93,7 @@ export default function AiDisputeDemoScreen() {
       setReviewState('ready');
     } catch (error: unknown) {
       setReviewState('idle');
-      Alert.alert(
-        'Không thể phân tích ảnh',
-        getApiErrorMessage(error, 'Kiểm tra cấu hình AI và kết nối API rồi thử lại.'),
-      );
+      setAnalysisError(getApiErrorMessage(error, 'Vui lòng kiểm tra kết nối và thử lại.'));
     }
   };
 
@@ -134,8 +135,8 @@ export default function AiDisputeDemoScreen() {
         <Text className="mt-6 text-base font-extrabold text-text-primary">1. Chọn ảnh đối chiếu</Text>
         <Text className="mt-1 text-sm leading-5 text-text-secondary">Ảnh nên chụp cùng góc và đủ sáng để AI có kết quả đáng tin cậy hơn.</Text>
         <View className="mt-3 flex-row gap-3">
-          <PhotoSlot title="Trước khi thuê" image={beforeImage} onPress={() => void pickImage('before')} />
-          <PhotoSlot title="Sau khi thuê" image={afterImage} onPress={() => void pickImage('after')} />
+          <PhotoSlot title="Trước khi thuê" image={beforeImage} disabled={reviewState === 'analyzing'} onPress={() => void pickImage('before')} />
+          <PhotoSlot title="Sau khi thuê" image={afterImage} disabled={reviewState === 'analyzing'} onPress={() => void pickImage('after')} />
         </View>
 
         <TouchableOpacity
@@ -146,6 +147,13 @@ export default function AiDisputeDemoScreen() {
           {reviewState === 'analyzing' ? <ActivityIndicator color="white" /> : <ScanSearch size={19} color="white" />}
           <Text className="ml-2 font-extrabold text-white">{reviewState === 'analyzing' ? 'AI đang phân tích...' : 'Phân tích bằng AI'}</Text>
         </TouchableOpacity>
+
+        {analysisError ? (
+          <View accessibilityRole="alert" className="mt-3 rounded-xl border border-danger/30 bg-danger/10 p-3">
+            <Text className="font-extrabold text-danger">Không thể phân tích ảnh</Text>
+            <Text className="mt-1 text-sm leading-5 text-text-secondary">{analysisError}</Text>
+          </View>
+        ) : null}
 
         {hasResult && analysis ? (
           <>
@@ -202,9 +210,9 @@ function Step({ number, label, active }: { number: string; label: string; active
   return <View className="items-center"><View className={`h-7 w-7 items-center justify-center rounded-full ${active ? 'bg-white' : 'bg-white/20'}`}><Text className={`text-xs font-extrabold ${active ? 'text-primary' : 'text-white'}`}>{number}</Text></View><Text className="mt-1 text-[10px] font-bold text-white/80">{label}</Text></View>;
 }
 
-function PhotoSlot({ title, image, onPress }: { title: string; image: PickedImage | null; onPress: () => void }) {
+function PhotoSlot({ title, image, disabled, onPress }: { title: string; image: PickedImage | null; disabled: boolean; onPress: () => void }) {
   return (
-    <TouchableOpacity className="flex-1 overflow-hidden rounded-2xl border border-dashed border-primary/30 bg-surface" onPress={onPress}>
+    <TouchableOpacity className="flex-1 overflow-hidden rounded-2xl border border-dashed border-primary/30 bg-surface" disabled={disabled} onPress={onPress}>
       {image ? <Image source={{ uri: image.uri }} style={{ width: '100%', height: 150 }} contentFit="cover" /> : <View className="h-[150px] items-center justify-center bg-primary-soft"><ImagePlus size={28} color={colors.primary.DEFAULT} /><Text className="mt-2 text-xs font-bold text-primary">Thêm ảnh</Text></View>}
       <View className="p-3"><Text className="text-sm font-extrabold text-text-primary">{title}</Text><Text className="mt-1 text-xs text-text-secondary">{image ? 'Chạm để đổi ảnh' : 'Bắt buộc'}</Text></View>
     </TouchableOpacity>
