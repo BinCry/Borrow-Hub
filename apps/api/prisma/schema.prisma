@@ -743,6 +743,7 @@ model Dispute {
   reason            String
   description       String
   status            DisputeStatus     @default(OPEN)
+  rentalStatusBeforeDispute RentalStatus? @map("rental_status_before_dispute")
   resolutionSummary String?           @map("resolution_summary")
   hiddenAt         DateTime?           @map("hidden_at")
   createdAt         DateTime          @default(now()) @map("created_at")

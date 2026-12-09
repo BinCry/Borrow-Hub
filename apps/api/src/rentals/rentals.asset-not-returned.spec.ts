@@ -59,6 +59,7 @@ describe('RentalsService asset not returned', () => {
     },
     rentalRequest: {
       findUnique: jest.fn(),
+      findUniqueOrThrow: jest.fn(),
       update: jest.fn(),
       create: jest.fn(),
       findFirst: jest.fn(),
@@ -75,7 +76,7 @@ describe('RentalsService asset not returned', () => {
       updateMany: jest.fn(),
     },
     payout: {
-      update: jest.fn(),
+      updateMany: jest.fn(),
       upsert: jest.fn(),
     },
     payment: {
@@ -104,6 +105,7 @@ describe('RentalsService asset not returned', () => {
     user: {
       update: jest.fn(),
     },
+    $queryRaw: jest.fn(),
     $transaction: jest.fn(),
   };
 
@@ -137,6 +139,7 @@ describe('RentalsService asset not returned', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     prisma.rentalRequest.findUnique.mockResolvedValue(rental);
+    prisma.rentalRequest.findUniqueOrThrow.mockResolvedValue(rental);
     prisma.dispute.findFirst.mockResolvedValue(null);
     prisma.dispute.create.mockResolvedValue({
       id: 'dispute-1',
@@ -172,8 +175,8 @@ describe('RentalsService asset not returned', () => {
         message: 'Renter has not returned the camera after the agreed time.',
       },
     });
-    expect(prisma.payout.update).toHaveBeenCalledWith({
-      where: { id: 'payout-1' },
+    expect(prisma.payout.updateMany).toHaveBeenCalledWith({
+      where: { id: 'payout-1', status: { in: [PayoutStatus.PENDING, PayoutStatus.SCHEDULED] } },
       data: {
         status: PayoutStatus.BLOCKED,
       },
@@ -185,6 +188,7 @@ describe('RentalsService asset not returned', () => {
         reason: 'LOST_ASSET',
         description: 'Renter has not returned the camera after the agreed time.',
         status: DisputeStatus.OPEN,
+        rentalStatusBeforeDispute: rental.status,
         events: {
           create: [
             {

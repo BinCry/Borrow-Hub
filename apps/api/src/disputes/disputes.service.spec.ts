@@ -39,6 +39,7 @@ describe('DisputesService', () => {
     resolutionSummary: null,
     rental: {
       id: 'rental-1',
+      status: RentalStatus.DISPUTED,
       ownerId: 'owner-1',
       renterId: 'renter-1',
       asset: {
@@ -54,6 +55,7 @@ describe('DisputesService', () => {
         id: 'payout-1',
         status: PayoutStatus.BLOCKED,
       },
+      payments: [],
     },
   };
 
@@ -79,11 +81,12 @@ describe('DisputesService', () => {
       findMany: jest.fn(),
     },
     payout: {
-      update: jest.fn(),
+      updateMany: jest.fn(),
     },
     user: {
       findUnique: jest.fn(),
     },
+    $queryRaw: jest.fn(),
     $transaction: jest.fn(),
   };
 
@@ -112,11 +115,13 @@ describe('DisputesService', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     prisma.dispute.findUnique.mockResolvedValue(dispute);
-    prisma.dispute.findUniqueOrThrow.mockResolvedValue({
-      ...dispute,
-      status: DisputeStatus.RESOLVED,
-      resolutionSummary: 'Renter accepted the reported damage and repair estimate',
-    });
+    prisma.dispute.findUniqueOrThrow.mockReset()
+      .mockResolvedValueOnce(dispute)
+      .mockResolvedValue({
+        ...dispute,
+        status: DisputeStatus.RESOLVED,
+        resolutionSummary: 'Renter accepted the reported damage and repair estimate',
+      });
     prisma.$transaction.mockImplementation(async (callback: (tx: typeof prisma) => unknown) =>
       callback(prisma),
     );
@@ -151,8 +156,8 @@ describe('DisputesService', () => {
         status: RentalStatus.COMPLETED,
       },
     });
-    expect(prisma.payout.update).toHaveBeenCalledWith({
-      where: { id: 'payout-1' },
+    expect(prisma.payout.updateMany).toHaveBeenCalledWith({
+      where: { id: 'payout-1', status: PayoutStatus.BLOCKED },
       data: {
         status: 'PENDING',
       },
@@ -188,14 +193,32 @@ describe('DisputesService', () => {
       resolutionSummary: 'Issue resolved after manual review',
     });
 
-    expect(prisma.payout.update).toHaveBeenCalledWith({
-      where: { id: 'payout-1' },
+    expect(prisma.payout.updateMany).toHaveBeenCalledWith({
+      where: { id: 'payout-1', status: PayoutStatus.BLOCKED },
       data: {
         status: 'PENDING',
       },
     });
     expect(trustScoreService.recalculateUserTrustScore).toHaveBeenCalledWith('owner-1');
     expect(trustScoreService.recalculateUserTrustScore).toHaveBeenCalledWith('renter-1');
+  });
+
+  it('reopens return without releasing payout when staff resolves before return confirmation', async () => {
+    prisma.dispute.findUniqueOrThrow.mockReset().mockResolvedValue({
+      ...dispute,
+      rental: { ...dispute.rental, handovers: [] },
+    });
+
+    await service.updateStatus(dispute.id, disputeOfficer, {
+      status: DisputeStatus.RESOLVED,
+      resolutionSummary: 'Continue with the return handover',
+    });
+
+    expect(prisma.rentalRequest.update).toHaveBeenCalledWith({
+      where: { id: dispute.rentalId },
+      data: { status: RentalStatus.RETURN_PENDING },
+    });
+    expect(prisma.payout.updateMany).not.toHaveBeenCalled();
   });
 
   it('rejects accepting a dispute that is not a damage report', async () => {

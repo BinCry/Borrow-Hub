@@ -64,6 +64,7 @@ describe('RentalsService damage report', () => {
     },
     rentalRequest: {
       findUnique: jest.fn(),
+      findUniqueOrThrow: jest.fn(),
       update: jest.fn(),
       create: jest.fn(),
       findFirst: jest.fn(),
@@ -81,6 +82,7 @@ describe('RentalsService damage report', () => {
     },
     payout: {
       update: jest.fn(),
+      updateMany: jest.fn(),
       upsert: jest.fn(),
     },
     payment: {
@@ -113,6 +115,7 @@ describe('RentalsService damage report', () => {
       create: jest.fn(),
       findMany: jest.fn(),
     },
+    $queryRaw: jest.fn(),
     $transaction: jest.fn(),
   };
 
@@ -146,6 +149,7 @@ describe('RentalsService damage report', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     prisma.rentalRequest.findUnique.mockResolvedValue(rental);
+    prisma.rentalRequest.findUniqueOrThrow.mockResolvedValue(rental);
     prisma.dispute.findFirst.mockResolvedValue(null);
     prisma.dispute.create.mockResolvedValue({
       id: 'dispute-1',
@@ -233,6 +237,7 @@ describe('RentalsService damage report', () => {
         description:
           'Ống kính bị trầy ở viền trước. Hạng mục bị ảnh hưởng: front element, lens ring. Ước tính sửa chữa: 850000 VND.',
         status: DisputeStatus.WAITING_RESPONSE,
+        rentalStatusBeforeDispute: rental.status,
         events: {
           create: [
             {

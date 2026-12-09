@@ -38,7 +38,7 @@ const labels: Record<string, string> = {
   REPAIR_QUOTE: 'Báo giá sửa chữa',
   OTHER: 'Khác',
   USER: 'Người dùng',
-  PARTNER: 'Đối tác',
+  PARTNER: 'Kiểm định viên RentLoop',
   ADMIN: 'Quản trị viên',
   SUPER_ADMIN: 'Quản trị viên cấp cao',
   MODERATOR: 'Nhân viên kiểm duyệt',

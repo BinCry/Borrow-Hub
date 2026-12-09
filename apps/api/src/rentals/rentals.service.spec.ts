@@ -3,6 +3,10 @@ import {
   HandoverStatus,
   HandoverType,
   NotificationType,
+  PaymentProvider,
+  PaymentStatus,
+  PayoutStatus,
+  RefundStatus,
   RentalStatus,
   RoleName,
   SignatureMethod,
@@ -63,6 +67,7 @@ describe('RentalsService QR handover', () => {
     handovers: [],
     reviews: [],
     status: RentalStatus.READY_FOR_HANDOVER,
+    startAt: new Date('2099-01-01'),
   };
 
   const handover = {
@@ -79,6 +84,7 @@ describe('RentalsService QR handover', () => {
     },
     rentalRequest: {
       findUnique: jest.fn(),
+      findUniqueOrThrow: jest.fn(),
       update: jest.fn(),
     },
     handover: {
@@ -99,7 +105,10 @@ describe('RentalsService QR handover', () => {
     },
     payout: {
       update: jest.fn(),
+      updateMany: jest.fn(),
     },
+    payment: { findUniqueOrThrow: jest.fn(), update: jest.fn() },
+    refund: { create: jest.fn() },
     systemConfig: {
       findUnique: jest.fn(),
     },
@@ -139,6 +148,7 @@ describe('RentalsService QR handover', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     prisma.rentalRequest.findUnique.mockResolvedValue(rental);
+    prisma.rentalRequest.findUniqueOrThrow.mockImplementation(() => prisma.rentalRequest.findUnique());
     prisma.handover.findUnique.mockResolvedValue(handover);
     prisma.handover.findUniqueOrThrow.mockResolvedValue({
       ...handover,
@@ -160,6 +170,70 @@ describe('RentalsService QR handover', () => {
       riskService as never,
       trustScoreService as never,
     );
+  });
+
+  it('does not create a refund for an unpaid payment intent on cancellation', async () => {
+    prisma.rentalRequest.findUnique.mockResolvedValue({
+      ...rental,
+      status: RentalStatus.AWAITING_PAYMENT,
+      payments: [{ id: 'payment-1', amount: 100000, paidAt: null, status: PaymentStatus.PENDING }],
+    });
+
+    const result = await service.cancel(rental.id, renterUser, {});
+
+    expect(prisma.refund.create).not.toHaveBeenCalled();
+    expect(prisma.payment.update).not.toHaveBeenCalled();
+    expect(result.refundSummary).toBeUndefined();
+    expect(prisma.rentalRequest.update).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({ status: RentalStatus.CANCELLED }),
+    }));
+  });
+
+  it('queues a bank refund for only the unreserved part of a settled payment', async () => {
+    const settled = {
+      id: 'paid-payment',
+      amount: 100000,
+      paidAt: new Date(),
+      status: PaymentStatus.SUCCESS,
+      provider: PaymentProvider.SEPAY,
+      refunds: [{ amount: 20000, status: RefundStatus.PENDING }],
+    };
+    prisma.rentalRequest.findUnique.mockResolvedValue({
+      ...rental,
+      status: RentalStatus.AWAITING_SIGNATURE,
+      payments: [
+        { ...settled, id: 'unpaid-payment', paidAt: null, status: PaymentStatus.PENDING },
+        settled,
+      ],
+    });
+    prisma.payment.findUniqueOrThrow.mockResolvedValue(settled);
+    prisma.refund.create.mockResolvedValue({ id: 'refund-1', amount: 80000 });
+
+    await service.cancel(rental.id, renterUser, {});
+
+    expect(prisma.refund.create).toHaveBeenCalledWith({ data: expect.objectContaining({
+      paymentId: settled.id,
+      amount: 80000,
+      status: RefundStatus.PENDING,
+      completedAt: null,
+    }) });
+    expect(prisma.payment.update).not.toHaveBeenCalled();
+  });
+
+  it('releases a blocked payout for review when the resumed return is confirmed', async () => {
+    prisma.rentalRequest.findUnique.mockResolvedValue({
+      ...rental,
+      status: RentalStatus.RETURN_PENDING,
+      payout: { id: 'payout-1', status: PayoutStatus.BLOCKED },
+    });
+    prisma.handover.findUnique.mockResolvedValue({ ...handover, type: HandoverType.RETURN });
+
+    await service.confirmHandover(rental.id, handover.id, renterUser, {});
+
+    expect(prisma.payout.updateMany).toHaveBeenCalledWith({
+      where: { id: 'payout-1', status: PayoutStatus.BLOCKED },
+      data: { status: PayoutStatus.PENDING },
+    });
   });
 
   it('notifies the renter when a delivery handover session starts', async () => {

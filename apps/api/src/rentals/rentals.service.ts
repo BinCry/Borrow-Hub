@@ -22,6 +22,7 @@ import {
   PaymentStatus,
   PayoutStatus,
   Prisma,
+  RefundStatus,
   RentalStatus,
   ReviewStatus,
   RoleName,
@@ -126,10 +127,12 @@ export class RentalsService {
     }
 
     const pricing = await this.computePricing(asset.pricePerDay, durationInDays);
+    const paymentWindowMs = await this.getPaymentWindowMs();
 
     const rental = await this.prisma.$transaction(async (tx) => {
       // Lock the asset row to prevent race conditions during concurrent bookings
       await tx.$queryRaw`SELECT 1 FROM "assets" WHERE id = ${asset.id} FOR UPDATE`;
+      await this.expirePaymentHoldsForAsset(tx, asset.id, paymentWindowMs);
 
       const overlapping = await tx.rentalRequest.findFirst({
         where: {
@@ -278,13 +281,7 @@ export class RentalsService {
       return baseIntent;
     }
 
-    const paymentWindowMinutes = await this.getNumericConfig(
-      'payment_window_minutes',
-      30,
-    );
-    const expiresAt = new Date(
-      rental.updatedAt.getTime() + paymentWindowMinutes * 60 * 1000,
-    );
+    const expiresAt = new Date(rental.updatedAt.getTime() + await this.getPaymentWindowMs());
 
     if (expiresAt <= new Date()) {
       await this.prisma.rentalRequest.updateMany({
@@ -384,24 +381,11 @@ export class RentalsService {
   ) {
     const rental = await this.findAccessibleRental(rentalId, currentUser);
     this.assertOwner(rental.ownerId, currentUser);
-    const paymentWindowMinutes = await this.getNumericConfig(
-      'payment_window_minutes',
-      30,
-    );
-    const expiredBefore = new Date(
-      Date.now() - paymentWindowMinutes * 60 * 1000,
-    );
+    const paymentWindowMs = await this.getPaymentWindowMs();
 
     const updated = await this.prisma.$transaction(async (tx) => {
       await tx.$queryRaw`SELECT 1 FROM "assets" WHERE id = ${rental.assetId} FOR UPDATE`;
-      await tx.rentalRequest.updateMany({
-        where: {
-          assetId: rental.assetId,
-          status: RentalStatus.AWAITING_PAYMENT,
-          updatedAt: { lt: expiredBefore },
-        },
-        data: { status: RentalStatus.EXPIRED },
-      });
+      await this.expirePaymentHoldsForAsset(tx, rental.assetId, paymentWindowMs);
 
       const lockedRental = await tx.rentalRequest.findUnique({
         where: { id: rentalId },
@@ -529,20 +513,40 @@ export class RentalsService {
       throw new ForbiddenException('You cannot cancel this rental');
     }
 
-    this.assertStatus(rental.status, [
-      RentalStatus.PENDING_OWNER,
-      RentalStatus.AWAITING_PAYMENT,
-      RentalStatus.AWAITING_SIGNATURE,
-      RentalStatus.CONFIRMED,
-      RentalStatus.READY_FOR_HANDOVER,
-    ]);
-
-    const cancellationOutcome = await this.computeCancellationOutcome(
-      rental,
-      currentUser,
-    );
-
     const result = await this.prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT 1 FROM "rental_requests" WHERE id = ${rentalId} FOR UPDATE`;
+      const lockedRental = await tx.rentalRequest.findUniqueOrThrow({
+        where: { id: rentalId },
+        include: this.rentalInclude(),
+      });
+      this.assertStatus(lockedRental.status, [
+        RentalStatus.PENDING_OWNER,
+        RentalStatus.AWAITING_PAYMENT,
+        RentalStatus.AWAITING_SIGNATURE,
+        RentalStatus.CONFIRMED,
+        RentalStatus.READY_FOR_HANDOVER,
+      ]);
+
+      const paidPayment = lockedRental.payments.find((payment) =>
+        payment.paidAt !== null &&
+        (payment.status === PaymentStatus.SUCCESS ||
+          payment.status === PaymentStatus.PARTIALLY_REFUNDED ||
+          payment.status === PaymentStatus.REFUNDED),
+      );
+      let payment: typeof paidPayment;
+      if (paidPayment) {
+        await tx.$queryRaw`SELECT 1 FROM "payments" WHERE id = ${paidPayment.id} FOR UPDATE`;
+        payment = await tx.payment.findUniqueOrThrow({
+          where: { id: paidPayment.id },
+          include: { refunds: true },
+        });
+      }
+
+      const cancellationOutcome = await this.computeCancellationOutcome(
+        lockedRental,
+        currentUser,
+        payment?.amount ?? 0,
+      );
       let refundSummary:
         | {
             refundId: string;
@@ -551,52 +555,57 @@ export class RentalsService {
           }
         | undefined;
 
-      if (rental.payments.length > 0 && cancellationOutcome.refundAmount > 0) {
-        const payment = rental.payments[0];
+      const reservedRefundAmount = payment?.refunds
+        .filter(({ status }) => status === RefundStatus.PENDING || status === RefundStatus.COMPLETED)
+        .reduce((total, refund) => total + refund.amount, 0) ?? 0;
+      const refundAmount = Math.max(0, cancellationOutcome.refundAmount - reservedRefundAmount);
+      if (payment && refundAmount > 0) {
+        const sandbox = payment.provider === PaymentProvider.SANDBOX;
         const refund = await tx.refund.create({
           data: {
             paymentId: payment.id,
-            amount: cancellationOutcome.refundAmount,
+            amount: refundAmount,
             reason:
               dto.reason ??
               (isOwner ? 'Owner cancellation policy refund' : 'Renter cancellation policy refund'),
-            status: 'COMPLETED',
-            completedAt: new Date(),
+            status: sandbox ? RefundStatus.COMPLETED : RefundStatus.PENDING,
+            completedAt: sandbox ? new Date() : null,
           },
         });
 
-        await tx.payment.update({
-          where: { id: payment.id },
-          data: {
-            status:
-              cancellationOutcome.refundAmount >= payment.amount
-                ? PaymentStatus.REFUNDED
-                : PaymentStatus.PARTIALLY_REFUNDED,
-          },
-        });
+        let paymentStatus = payment.status;
+        if (sandbox) {
+          const completedRefundAmount = payment.refunds
+            .filter(({ status }) => status === RefundStatus.COMPLETED)
+            .reduce((total, item) => total + item.amount, refundAmount);
+          paymentStatus = completedRefundAmount >= payment.amount
+            ? PaymentStatus.REFUNDED
+            : PaymentStatus.PARTIALLY_REFUNDED;
+          await tx.payment.update({
+            where: { id: payment.id },
+            data: { status: paymentStatus },
+          });
+        }
 
         refundSummary = {
           refundId: refund.id,
           amount: refund.amount,
-          status:
-            cancellationOutcome.refundAmount >= payment.amount
-              ? PaymentStatus.REFUNDED
-              : PaymentStatus.PARTIALLY_REFUNDED,
+          status: paymentStatus,
         };
       }
 
-      if (rental.payout) {
+      if (lockedRental.payout) {
         await tx.payout.update({
-          where: { id: rental.payout.id },
+          where: { id: lockedRental.payout.id },
           data: {
             status: cancellationOutcome.payoutStatus,
           },
         });
       }
 
-      if (rental.contract) {
+      if (lockedRental.contract) {
         await tx.rentalContract.update({
-          where: { id: rental.contract.id },
+          where: { id: lockedRental.contract.id },
           data: {
             status: ContractStatus.CANCELLED,
           },
@@ -626,8 +635,11 @@ export class RentalsService {
       return {
         rental: updatedRental,
         refundSummary,
+        previousStatus: lockedRental.status,
+        cancellationOutcome,
       };
     });
+    const { cancellationOutcome, previousStatus, ...response } = result;
 
     await this.notificationsService.createMany(
       [rental.ownerId, rental.renterId].filter((userId) => userId !== currentUser.id),
@@ -650,11 +662,11 @@ export class RentalsService {
       entityType: 'rental',
       entityId: rental.id,
       beforeData: {
-        status: rental.status,
+        status: previousStatus,
       },
       afterData: {
         status: RentalStatus.CANCELLED,
-        refundAmount: cancellationOutcome.refundAmount,
+        refundAmount: response.refundSummary?.amount ?? 0,
         payoutStatus: cancellationOutcome.payoutStatus,
         ownerTrustPenalty: cancellationOutcome.ownerTrustPenalty,
       },
@@ -665,7 +677,7 @@ export class RentalsService {
     }
 
     return {
-      ...result,
+      ...response,
       policy: cancellationOutcome.policy,
     };
   }
@@ -748,6 +760,7 @@ export class RentalsService {
     const paymentForCommission = await this.prisma.payment.findUnique({
       where: { id: paymentId },
       select: {
+        rentalId: true,
         rental: {
           select: {
             rentalFee: true,
@@ -760,10 +773,12 @@ export class RentalsService {
       throw new NotFoundException('Payment not found');
     }
 
-    const commissionAmount = await this.getOwnerCommissionAmount(
-      paymentForCommission.rental.rentalFee,
-    );
+    const [commissionAmount, paymentWindowMs] = await Promise.all([
+      this.getOwnerCommissionAmount(paymentForCommission.rental.rentalFee),
+      this.getPaymentWindowMs(),
+    ]);
     const settlement = await this.prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT 1 FROM "rental_requests" WHERE id = ${paymentForCommission.rentalId} FOR UPDATE`;
       await tx.$queryRaw`SELECT 1 FROM "payments" WHERE id = ${paymentId} FOR UPDATE`;
       const payment = await tx.payment.findUnique({
         where: { id: paymentId },
@@ -782,11 +797,9 @@ export class RentalsService {
         throw new NotFoundException('Rental request not found');
       }
 
-      if (payment.status === PaymentStatus.SUCCESS) {
+      if (payment.paidAt || payment.status === PaymentStatus.SUCCESS) {
         return { rental, newlySettled: false };
       }
-
-      this.assertStatus(rental.status, [RentalStatus.AWAITING_PAYMENT]);
 
       if (
         payment.payerId !== rental.renterId ||
@@ -796,8 +809,46 @@ export class RentalsService {
         throw new ConflictException('Payment does not match the rental balance');
       }
 
-      const contractNumber = this.generateContractNumber(rental.id);
       const paidAt = new Date();
+      const justExpired = rental.status === RentalStatus.AWAITING_PAYMENT &&
+        rental.updatedAt.getTime() + paymentWindowMs <= paidAt.getTime();
+      if (justExpired || rental.status === RentalStatus.EXPIRED || rental.status === RentalStatus.CANCELLED) {
+        const expiredRental = justExpired
+          ? await tx.rentalRequest.update({
+              where: { id: rental.id },
+              data: { status: RentalStatus.EXPIRED },
+              include: this.rentalInclude(),
+            })
+          : rental;
+        if (payment.provider === PaymentProvider.SANDBOX) {
+          return { rental: expiredRental, newlySettled: false, sandboxExpired: true };
+        }
+        await tx.payment.update({
+          where: { id: payment.id },
+          data: {
+            providerTransactionId,
+            status: PaymentStatus.SUCCESS,
+            paidAt,
+            ...(paymentMetadata ? { metadata: paymentMetadata } : {}),
+          },
+        });
+        await tx.refund.create({
+          data: {
+            paymentId: payment.id,
+            amount: payment.amount,
+            reason: 'Verified transfer received after the rental expired or was cancelled',
+            status: RefundStatus.PENDING,
+          },
+        });
+        const rentalWithRefund = await tx.rentalRequest.findUniqueOrThrow({
+          where: { id: rental.id },
+          include: this.rentalInclude(),
+        });
+        return { rental: rentalWithRefund, newlySettled: false };
+      }
+
+      this.assertStatus(rental.status, [RentalStatus.AWAITING_PAYMENT]);
+      const contractNumber = this.generateContractNumber(rental.id);
       const [parties, cancellation, lateFeeRate] = await Promise.all([
         tx.user.findMany({
           where: { id: { in: [rental.ownerId, rental.renterId] } },
@@ -894,6 +945,9 @@ export class RentalsService {
       return { rental: updatedRental, newlySettled: true };
     });
 
+    if (settlement.sandboxExpired) {
+      throw new ConflictException('The payment window has expired');
+    }
     if (!settlement.newlySettled) {
       return settlement.rental;
     }
@@ -1685,6 +1739,13 @@ export class RentalsService {
     let dispute: { id: string };
     try {
       dispute = await this.prisma.$transaction(async (tx) => {
+        await tx.$queryRaw`SELECT 1 FROM "rental_requests" WHERE id = ${rental.id} FOR UPDATE`;
+        const lockedRental = await tx.rentalRequest.findUniqueOrThrow({
+          where: { id: rental.id },
+          select: { status: true },
+        });
+        this.assertStatus(lockedRental.status, [rental.status]);
+
         await tx.rentalRequest.update({
           where: { id: rental.id },
           data: {
@@ -1694,8 +1755,11 @@ export class RentalsService {
         });
 
         if (rental.payout) {
-          await tx.payout.update({
-            where: { id: rental.payout.id },
+          await tx.payout.updateMany({
+            where: {
+              id: rental.payout.id,
+              status: { in: [PayoutStatus.PENDING, PayoutStatus.SCHEDULED] },
+            },
             data: {
               status: PayoutStatus.BLOCKED,
             },
@@ -1709,6 +1773,7 @@ export class RentalsService {
             reason: options.reason,
             description: options.description,
             status: options.initialStatus ?? DisputeStatus.OPEN,
+            rentalStatusBeforeDispute: lockedRental.status,
             events: {
               create: [
                 {
@@ -1877,6 +1942,13 @@ export class RentalsService {
     this.assertStatus(rental.status, [expectedRentalStatus]);
 
     return this.prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT 1 FROM "rental_requests" WHERE id = ${rental.id} FOR UPDATE`;
+      const lockedRental = await tx.rentalRequest.findUniqueOrThrow({
+        where: { id: rental.id },
+        include: this.rentalInclude(),
+      });
+      this.assertStatus(lockedRental.status, [expectedRentalStatus]);
+
       const claimed = await tx.handover.updateMany({
         where: {
           id: handover.id,
@@ -1901,17 +1973,15 @@ export class RentalsService {
         });
       }
 
-      const payout = rental.payout;
-      if (payout) {
-        await tx.payout.update({
-          where: { id: payout.id },
-          data: {
-            // Returning the asset releases the payout for finance review.
-            // Money is marked paid only after an authorized finance user
-            // actually transfers it to the owner.
-            status: PayoutStatus.PENDING,
-            paidAt: null,
-          },
+      const hasRefund = lockedRental.payments.some(({ refunds }) =>
+        refunds.some(({ status }) =>
+          status === RefundStatus.PENDING || status === RefundStatus.COMPLETED,
+        ),
+      );
+      if (lockedRental.payout?.status === PayoutStatus.BLOCKED && !hasRefund) {
+        await tx.payout.updateMany({
+          where: { id: lockedRental.payout.id, status: PayoutStatus.BLOCKED },
+          data: { status: PayoutStatus.PENDING },
         });
       }
 
@@ -2043,6 +2113,25 @@ export class RentalsService {
     return config ? Number(config.value) : fallback;
   }
 
+  private async getPaymentWindowMs() {
+    return (await this.getNumericConfig('payment_window_minutes', 30)) * 60_000;
+  }
+
+  private async expirePaymentHoldsForAsset(
+    tx: Prisma.TransactionClient,
+    assetId: string,
+    paymentWindowMs: number,
+  ) {
+    await tx.rentalRequest.updateMany({
+      where: {
+        assetId,
+        status: RentalStatus.AWAITING_PAYMENT,
+        updatedAt: { lte: new Date(Date.now() - paymentWindowMs) },
+      },
+      data: { status: RentalStatus.EXPIRED },
+    });
+  }
+
   private async getRentalCancellationPolicy() {
     const [fullRefundHours, partialRefundPercent] = await Promise.all([
       this.getNumericConfig('renter_cancel_full_refund_hours', 24),
@@ -2054,8 +2143,8 @@ export class RentalsService {
   private async computeCancellationOutcome(
     rental: Awaited<ReturnType<RentalsService['findAccessibleRental']>>,
     currentUser: AuthenticatedUser,
+    paidAmount: number,
   ) {
-    const payment = rental.payments[0];
     const now = new Date();
     const hoursUntilStart =
       (rental.startAt.getTime() - now.getTime()) / (60 * 60 * 1000);
@@ -2068,13 +2157,13 @@ export class RentalsService {
       );
 
       return {
-        refundAmount: payment?.amount ?? 0,
+        refundAmount: paidAmount,
         payoutStatus: PayoutStatus.CANCELLED,
         ownerTrustPenalty,
         policy: {
           actor: 'owner',
           hoursUntilStart,
-          refundPercent: payment ? 100 : 0,
+          refundPercent: paidAmount > 0 ? 100 : 0,
           rule: 'Owner cancellation triggers renter refund and owner trust penalty',
         },
       };
@@ -2083,7 +2172,7 @@ export class RentalsService {
     const frozenTerms = (rental.contract?.snapshot as ContractSnapshot | undefined)?.terms;
     const { fullRefundHours, partialRefundPercent } = frozenTerms ?? await this.getRentalCancellationPolicy();
 
-    if (!payment) {
+    if (paidAmount === 0) {
       return {
         refundAmount: 0,
         payoutStatus: PayoutStatus.CANCELLED,
@@ -2099,7 +2188,7 @@ export class RentalsService {
 
     const refundPercent =
       hoursUntilStart >= fullRefundHours ? 100 : partialRefundPercent;
-    const refundAmount = Math.round((payment.amount * refundPercent) / 100);
+    const refundAmount = Math.min(paidAmount, Math.round((paidAmount * refundPercent) / 100));
 
     return {
       refundAmount,
@@ -2235,6 +2324,7 @@ export class RentalsService {
       },
       terms: {
         ...terms,
+        disputeResponseHours: 48,
         cancellationPolicyName: rental.asset.cancellationPolicy
           ? 'Chính sách hủy theo bài đăng'
           : 'Chính sách hủy và hoàn tiền RentLoop',

@@ -94,6 +94,9 @@ export function drawContractV3(doc: any, contract: ContractPdfInput, snapshot: C
     payment_method: paymentMethod,
     payment_provider_legal_name: provider,
     payment_transaction_id: paymentId,
+    dispute_response_period: terms?.disputeResponseHours
+      ? `${terms.disputeResponseHours} giờ kể từ khi RentLoop gửi hồ sơ tranh chấp`
+      : '02 ngày làm việc kể từ khi nhận đủ thông tin',
   };
   const reserve = (height: number) => {
     if (doc.y + height > bottom) doc.addPage();

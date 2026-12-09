@@ -86,6 +86,7 @@ export type ContractSnapshot = {
     fullRefundHours: number;
     partialRefundPercent: number;
     lateFeeRate: number;
+    disputeResponseHours?: number;
     listingCancellationPolicy?: string | null;
     cancellationPolicyName?: string | null;
     cancellationPolicyVersion?: string | null;

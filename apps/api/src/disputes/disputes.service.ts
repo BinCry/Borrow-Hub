@@ -13,12 +13,15 @@ import { ConfigService } from '@nestjs/config';
 import sharp from 'sharp';
 import {
   AnalyticsEventType,
+  ContractStatus,
   DisputeEventType,
   DisputeStatus,
   HandoverStatus,
   HandoverType,
   NotificationType,
+  PayoutStatus,
   Prisma,
+  RefundStatus,
   RentalStatus,
   RoleName,
 } from '@prisma/client';
@@ -492,6 +495,11 @@ export class DisputesService implements OnModuleInit, OnModuleDestroy {
     let dispute: Awaited<ReturnType<typeof this.prisma.dispute.create>>;
     try {
       dispute = await this.prisma.$transaction(async (tx) => {
+        await tx.$queryRaw`SELECT 1 FROM "rental_requests" WHERE id = ${rental.id} FOR UPDATE`;
+        const currentRental = await tx.rentalRequest.findUniqueOrThrow({
+          where: { id: rental.id },
+          select: { status: true },
+        });
         const created = await tx.dispute.create({
           data: {
             rentalId: rental.id,
@@ -499,6 +507,7 @@ export class DisputesService implements OnModuleInit, OnModuleDestroy {
             reason: dto.reason,
             description: dto.description,
             status: DisputeStatus.OPEN,
+            rentalStatusBeforeDispute: currentRental.status,
             events: {
               create: {
                 actorId: currentUser.id,
@@ -529,10 +538,10 @@ export class DisputesService implements OnModuleInit, OnModuleDestroy {
         });
 
         if (rental.payout) {
-          await tx.payout.update({
-            where: { id: rental.payout.id },
+          await tx.payout.updateMany({
+            where: { id: rental.payout.id, status: { in: [PayoutStatus.PENDING, PayoutStatus.SCHEDULED] } },
             data: {
-              status: 'BLOCKED',
+              status: PayoutStatus.BLOCKED,
             },
           });
         }
@@ -909,6 +918,9 @@ export class DisputesService implements OnModuleInit, OnModuleDestroy {
       dto.note?.trim() || 'Người thuê đã chấp nhận báo cáo hư hỏng và chi phí sửa chữa';
 
     const updated = await this.prisma.$transaction(async (tx) => {
+      const lockedDispute = await this.lockDispute(tx, dispute);
+      this.ensureMutable(lockedDispute.status);
+
       await tx.disputeEvent.create({
         data: {
           disputeId: dispute.id,
@@ -930,14 +942,7 @@ export class DisputesService implements OnModuleInit, OnModuleDestroy {
         },
       });
 
-      await tx.rentalRequest.update({
-        where: { id: dispute.rentalId },
-        data: {
-          status: RentalStatus.COMPLETED,
-        },
-      });
-
-      await this.restoreBlockedPayoutIfNeeded(tx, dispute.rental.payout);
+      await this.resumeRentalAfterDispute(tx, lockedDispute);
 
       return tx.dispute.findUniqueOrThrow({
         where: { id: dispute.id },
@@ -1079,18 +1084,16 @@ export class DisputesService implements OnModuleInit, OnModuleDestroy {
       );
     }
 
+    const isTerminal = TERMINAL_DISPUTE_STATUSES.includes(dto.status);
     const updated = await this.prisma.$transaction(async (tx) => {
-      const returnConfirmed = dispute.rental.handovers.some(
-        (handover) =>
-          handover.type === HandoverType.RETURN &&
-          handover.status === HandoverStatus.CONFIRMED,
-      );
+      const lockedDispute = await this.lockDispute(tx, dispute);
+      this.ensureStatusTransition(lockedDispute.status, dto.status);
 
       await tx.disputeEvent.create({
         data: {
           disputeId: dispute.id,
           actorId: currentUser.id,
-          eventType: TERMINAL_DISPUTE_STATUSES.includes(dto.status)
+          eventType: isTerminal
             ? DisputeEventType.RESOLVED
             : DisputeEventType.STATUS_CHANGED,
           content: dto.note ?? `Trạng thái tranh chấp: ${disputeStatusLabel(dto.status)}`,
@@ -1106,25 +1109,13 @@ export class DisputesService implements OnModuleInit, OnModuleDestroy {
         where: { id: dispute.id },
         data: {
           status: dto.status,
-          resolutionSummary: dto.resolutionSummary ?? dispute.resolutionSummary,
-          resolvedAt: TERMINAL_DISPUTE_STATUSES.includes(dto.status)
-            ? new Date()
-            : null,
+          resolutionSummary: dto.resolutionSummary ?? lockedDispute.resolutionSummary,
+          resolvedAt: isTerminal ? new Date() : null,
         },
       });
 
-      await tx.rentalRequest.update({
-        where: { id: dispute.rentalId },
-        data: {
-          status:
-            TERMINAL_DISPUTE_STATUSES.includes(dto.status) && returnConfirmed
-              ? RentalStatus.COMPLETED
-              : RentalStatus.DISPUTED,
-        },
-      });
-
-      if (TERMINAL_DISPUTE_STATUSES.includes(dto.status) && returnConfirmed) {
-        await this.restoreBlockedPayoutIfNeeded(tx, dispute.rental.payout);
+      if (isTerminal) {
+        await this.resumeRentalAfterDispute(tx, lockedDispute);
       }
 
       return tx.dispute.findUniqueOrThrow({
@@ -1296,20 +1287,73 @@ export class DisputesService implements OnModuleInit, OnModuleDestroy {
     );
   }
 
-  private async restoreBlockedPayoutIfNeeded(
+  private async lockDispute(
     tx: Prisma.TransactionClient,
-    payout: { id: string; status: string } | null | undefined,
+    dispute: { id: string; rentalId: string },
   ) {
-    if (!payout || payout.status !== 'BLOCKED') {
-      return;
+    await tx.$queryRaw`SELECT 1 FROM "rental_requests" WHERE id = ${dispute.rentalId} FOR UPDATE`;
+    return tx.dispute.findUniqueOrThrow({
+      where: { id: dispute.id },
+      include: this.disputeInclude(),
+    });
+  }
+
+  private async resumeRentalAfterDispute(
+    tx: Prisma.TransactionClient,
+    dispute: Awaited<ReturnType<DisputesService['lockDispute']>>,
+  ) {
+    const { rental } = dispute;
+    if (rental.status !== RentalStatus.DISPUTED) return;
+
+    const status = this.getRentalStatusAfterDispute(dispute);
+    await tx.rentalRequest.update({
+      where: { id: rental.id },
+      data: { status },
+    });
+
+    const canReviewPayout = status === RentalStatus.COMPLETED &&
+      !rental.payments.some(({ refunds }) =>
+        refunds.some(({ status: refundStatus }) =>
+          refundStatus === RefundStatus.PENDING || refundStatus === RefundStatus.COMPLETED,
+        ),
+      );
+    if (canReviewPayout && rental.payout?.status === PayoutStatus.BLOCKED) {
+      await tx.payout.updateMany({
+        where: { id: rental.payout.id, status: PayoutStatus.BLOCKED },
+        data: { status: PayoutStatus.PENDING },
+      });
+    }
+  }
+
+  private getRentalStatusAfterDispute(
+    dispute: Awaited<ReturnType<DisputesService['lockDispute']>>,
+  ) {
+    const { rental } = dispute;
+    const returns = rental.handovers.filter(({ type }) => type === HandoverType.RETURN);
+    if (returns.some(({ status }) => status === HandoverStatus.CONFIRMED)) {
+      return RentalStatus.COMPLETED;
+    }
+    if (dispute.rentalStatusBeforeDispute && dispute.rentalStatusBeforeDispute !== RentalStatus.DISPUTED) {
+      if (dispute.rentalStatusBeforeDispute === RentalStatus.OVERDUE && dispute.reason === 'LOST_ASSET') {
+        return RentalStatus.RETURN_PENDING;
+      }
+      return dispute.rentalStatusBeforeDispute;
     }
 
-    await tx.payout.update({
-      where: { id: payout.id },
-      data: {
-        status: 'PENDING',
-      },
-    });
+    // Older disputes did not record the rental status at opening.
+    const deliveries = rental.handovers.filter(({ type }) => type === HandoverType.DELIVERY);
+    const delivered = deliveries.some(({ status }) => status === HandoverStatus.CONFIRMED);
+    if (returns.length > 0 ||
+        ((delivered || rental.payout) && ['RETURN_ISSUE', 'LOST_ASSET'].includes(dispute.reason))) {
+      return RentalStatus.RETURN_PENDING;
+    }
+    if (delivered) {
+      return RentalStatus.ONGOING;
+    }
+    if (deliveries.length > 0) return RentalStatus.READY_FOR_HANDOVER;
+    if (rental.contract?.status === ContractStatus.ACTIVE) return RentalStatus.CONFIRMED;
+    if (rental.contract?.status === ContractStatus.PENDING_SIGNATURE) return RentalStatus.AWAITING_SIGNATURE;
+    return rental.payments.length ? RentalStatus.AWAITING_PAYMENT : RentalStatus.PENDING_OWNER;
   }
 
   private async recalculateParticipantsTrustScore(ownerId: string, renterId: string) {
@@ -1340,6 +1384,8 @@ export class DisputesService implements OnModuleInit, OnModuleDestroy {
           },
           handovers: true,
           payout: true,
+          contract: { select: { status: true } },
+          payments: { select: { refunds: { select: { status: true } } } },
         },
       },
       openedBy: {

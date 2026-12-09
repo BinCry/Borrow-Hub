@@ -40,6 +40,7 @@ describe('RentalsService availability enforcement', () => {
     },
     rentalRequest: {
       findFirst: jest.fn(),
+      updateMany: jest.fn(),
       create: jest.fn(),
     },
     systemConfig: {

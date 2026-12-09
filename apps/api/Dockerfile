@@ -32,6 +32,7 @@ COPY --from=build --chown=node:node /app/apps/api/node_modules ./apps/api/node_m
 COPY --from=build --chown=node:node /app/apps/api/package.json ./apps/api/package.json
 COPY --from=build --chown=node:node /app/apps/api/dist ./apps/api/dist
 COPY --from=build --chown=node:node /app/apps/api/prisma ./apps/api/prisma
+COPY --from=build --chown=node:node /app/apps/api/assets ./apps/api/assets
 
 RUN mkdir -p /app/uploads/assets /app/uploads/secure && chown -R node:node /app/uploads
 
