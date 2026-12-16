@@ -13,6 +13,7 @@ import {
   Alert,
   FlatList,
   RefreshControl,
+  StatusBar,
   Text,
   TouchableOpacity,
   View,
@@ -145,7 +146,8 @@ export default function AdminDisputesScreen() {
   );
 
   return (
-    <SafeAreaView className="flex-1 bg-background" edges={['top']}>
+    <SafeAreaView className="flex-1 bg-background" edges={['top', 'bottom']}>
+      <StatusBar barStyle="dark-content" />
       <View className="min-h-16 flex-row items-center border-b border-border bg-surface px-4 py-3">
         <TouchableOpacity
           accessibilityLabel="Quay lại"
@@ -166,20 +168,15 @@ export default function AdminDisputesScreen() {
         </TouchableOpacity>
       </View>
 
-      <View className="border-b border-border bg-surface px-4 py-3">
-        <FlatList
-          horizontal
-          data={filters}
-          keyExtractor={(item) => item.value}
-          renderItem={({ item }) => (
-            <FilterButton
-              label={item.label}
-              selected={item.value === filter}
-              onPress={() => setFilter(item.value)}
-            />
-          )}
-          showsHorizontalScrollIndicator={false}
-        />
+      <View className="flex-row flex-wrap gap-2 border-b border-border bg-surface px-4 py-3">
+        {filters.map(({ value, label }) => (
+          <FilterButton
+            key={value}
+            label={label}
+            selected={value === filter}
+            onPress={() => setFilter(value)}
+          />
+        ))}
       </View>
 
       {disputesQuery.isLoading || meQuery.isLoading || hiddenDisputeIds === null ? (
@@ -239,20 +236,14 @@ function FilterButton({
   selected: boolean;
   onPress: () => void;
 }) {
-  if (selected) {
-    return (
-      <TouchableOpacity className="mr-2 rounded-full bg-primary px-4 py-2" onPress={onPress}>
-        <Text className="text-sm font-extrabold text-white">{label}</Text>
-      </TouchableOpacity>
-    );
-  }
-
   return (
     <TouchableOpacity
-      className="mr-2 rounded-full border border-border bg-surface px-4 py-2"
+      accessibilityRole="button"
+      accessibilityState={{ selected }}
+      className={`max-w-full shrink-0 rounded-full border px-4 py-2 ${selected ? 'border-primary bg-primary' : 'border-border bg-surface'}`}
       onPress={onPress}
     >
-      <Text className="text-sm font-bold text-text-secondary">{label}</Text>
+      <Text className={`text-sm font-bold ${selected ? 'text-white' : 'text-text-secondary'}`}>{label}</Text>
     </TouchableOpacity>
   );
 }
@@ -281,34 +272,33 @@ function DisputeCard({
         </TouchableOpacity>
       )}
     >
-      <TouchableOpacity className="mb-4 rounded-2xl border border-border bg-surface p-4" onPress={onPress}>
+      <TouchableOpacity
+        activeOpacity={0.92}
+        className="mb-4 rounded-2xl border border-border bg-surface p-4"
+        onPress={onPress}
+      >
         <View className="flex-row items-start">
           <View className="mr-3 h-12 w-12 items-center justify-center rounded-full bg-danger/10">
             <ShieldAlert size={24} color={colors.danger} />
           </View>
           <View className="min-w-0 flex-1">
-            <View className="flex-row items-start justify-between">
-              <View className="min-w-0 flex-1 pr-3">
-                <Text className="text-base font-extrabold text-text-primary" numberOfLines={2}>
-                  {dispute.rental.asset.title}
-                </Text>
-                <Text className="mt-1 text-sm text-text-secondary" numberOfLines={2}>
-                  {getStatusLabel(dispute.reason)}: {dispute.description}
-                </Text>
-              </View>
-              <StatusBadge status={dispute.status} />
-            </View>
-
-            <View className="mt-4 rounded-xl bg-surface-secondary p-3">
-              <InfoLine icon={UserRound} label="Người mở" value={dispute.openedBy.fullName} />
-              <InfoLine
-                icon={AlertTriangle}
-                label="Hai bên"
-                value={`${dispute.rental.owner.fullName} / ${dispute.rental.renter.fullName}`}
-              />
-              <InfoLine icon={Clock3} label="Tạo lúc" value={formatDate(dispute.createdAt)} />
-            </View>
+            <Text className="mb-2 text-base font-extrabold text-text-primary">
+              {dispute.rental.asset.title}
+            </Text>
+            <StatusBadge status={dispute.status} />
           </View>
+        </View>
+        <Text className="mt-3 text-sm text-text-secondary">
+          {getStatusLabel(dispute.reason)}: {dispute.description}
+        </Text>
+        <View className="mt-3 rounded-xl bg-surface-secondary p-3">
+          <InfoLine icon={UserRound} label="Người mở" value={dispute.openedBy.fullName} />
+          <InfoLine
+            icon={AlertTriangle}
+            label="Hai bên"
+            value={`${dispute.rental.owner.fullName}\n${dispute.rental.renter.fullName}`}
+          />
+          <InfoLine icon={Clock3} label="Tạo lúc" value={formatDate(dispute.createdAt)} />
         </View>
       </TouchableOpacity>
     </Swipeable>
@@ -320,7 +310,7 @@ function StatusBadge({ status }: { status: AdminDisputeStatus }) {
 
   if (status === 'RESOLVED') {
     return (
-      <View className="rounded-full bg-success/10 px-3 py-1">
+      <View className="max-w-full self-start rounded-full bg-success/10 px-3 py-1">
         <Text className="text-xs font-extrabold text-success">{label}</Text>
       </View>
     );
@@ -328,7 +318,7 @@ function StatusBadge({ status }: { status: AdminDisputeStatus }) {
 
   if (status === 'REJECTED' || status === 'CLOSED') {
     return (
-      <View className="rounded-full bg-gray-100 px-3 py-1">
+      <View className="max-w-full self-start rounded-full bg-gray-100 px-3 py-1">
         <Text className="text-xs font-extrabold text-text-secondary">{label}</Text>
       </View>
     );
@@ -336,14 +326,14 @@ function StatusBadge({ status }: { status: AdminDisputeStatus }) {
 
   if (status === 'UNDER_REVIEW') {
     return (
-      <View className="rounded-full bg-warning/10 px-3 py-1">
+      <View className="max-w-full self-start rounded-full bg-warning/10 px-3 py-1">
         <Text className="text-xs font-extrabold text-warning">{label}</Text>
       </View>
     );
   }
 
   return (
-    <View className="rounded-full bg-danger/10 px-3 py-1">
+    <View className="max-w-full self-start rounded-full bg-danger/10 px-3 py-1">
       <Text className="text-xs font-extrabold text-danger">{label}</Text>
     </View>
   );
@@ -359,10 +349,12 @@ function InfoLine({
   value: string;
 }) {
   return (
-    <View className="flex-row items-center py-1">
-      <Icon size={15} color={colors.text.secondary} />
-      <Text className="ml-2 mr-3 text-sm text-text-secondary">{label}</Text>
-      <Text className="min-w-0 flex-1 text-right text-sm font-bold text-text-primary" numberOfLines={1}>
+    <View className="flex-row items-start gap-3 py-1">
+      <View className="max-w-[45%] flex-row items-center gap-2">
+        <Icon size={15} color={colors.text.secondary} />
+        <Text className="shrink text-sm text-text-secondary">{label}</Text>
+      </View>
+      <Text className="min-w-0 flex-1 text-right text-sm font-bold text-text-primary">
         {value}
       </Text>
     </View>

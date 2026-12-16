@@ -10,6 +10,7 @@ import {
   Modal,
   Platform,
   RefreshControl,
+  StatusBar,
   Text,
   TextInput,
   TouchableOpacity,
@@ -127,7 +128,8 @@ export default function AdminUsersScreen() {
   };
 
   return (
-    <SafeAreaView className="flex-1 bg-background" edges={['top']}>
+    <SafeAreaView className="flex-1 bg-background" edges={['top', 'bottom']}>
+      <StatusBar barStyle="dark-content" />
       <View className="min-h-16 flex-row items-center border-b border-border bg-surface px-4 py-3">
         <TouchableOpacity
           accessibilityLabel="Quay lại"
@@ -269,21 +271,22 @@ function UserRow({
         <View className="min-w-0 flex-1">
           <Text className="text-base font-extrabold text-text-primary">{user.fullName}</Text>
           <Text className="mt-0.5 text-sm text-text-secondary">{user.email}</Text>
-          <View className="mt-3 flex-row flex-wrap gap-2">
-            <Badge label={getStatusLabel(getPrimaryRole(user))} tone={staff ? 'primary' : 'muted'} />
-            <Badge label={getStatusLabel(user.status)} tone={active ? 'success' : 'danger'} />
-            <Badge
-              label={getVerificationLabel(user)}
-              tone={user.verification?.verificationStatus === 'VERIFIED' ? 'success' : 'muted'}
-            />
-          </View>
-          {user.statusReason ? (
-            <Text className="mt-3 text-sm leading-5 text-danger">
-              Lý do đình chỉ: {user.statusReason}
-            </Text>
-          ) : null}
         </View>
       </View>
+
+      <View className="mt-3 flex-row flex-wrap gap-2">
+        <Badge label={getStatusLabel(getPrimaryRole(user))} tone={staff ? 'primary' : 'muted'} />
+        <Badge label={getStatusLabel(user.status)} tone={active ? 'success' : 'danger'} />
+        <Badge
+          label={getVerificationLabel(user)}
+          tone={user.verification?.verificationStatus === 'VERIFIED' ? 'success' : 'muted'}
+        />
+      </View>
+      {user.statusReason ? (
+        <Text className="mt-3 text-sm leading-5 text-danger">
+          Lý do đình chỉ: {user.statusReason}
+        </Text>
+      ) : null}
 
       <View className="mt-4 flex-row items-center justify-between border-t border-border pt-3">
         <View>
@@ -316,34 +319,18 @@ function UserRow({
   );
 }
 
-function Badge({ label, tone }: { label: string; tone: 'primary' | 'success' | 'danger' | 'muted' }) {
-  if (tone === 'primary') {
-    return (
-      <View className="rounded-full bg-primary-soft px-3 py-1">
-        <Text className="text-xs font-extrabold text-primary">{label}</Text>
-      </View>
-    );
-  }
+const badgeStyles = {
+  primary: { background: 'bg-primary-soft', text: 'text-primary' },
+  success: { background: 'bg-success/10', text: 'text-success' },
+  danger: { background: 'bg-danger/10', text: 'text-danger' },
+  muted: { background: 'bg-gray-100', text: 'text-text-secondary' },
+};
 
-  if (tone === 'success') {
-    return (
-      <View className="rounded-full bg-success/10 px-3 py-1">
-        <Text className="text-xs font-extrabold text-success">{label}</Text>
-      </View>
-    );
-  }
-
-  if (tone === 'danger') {
-    return (
-      <View className="rounded-full bg-danger/10 px-3 py-1">
-        <Text className="text-xs font-extrabold text-danger">{label}</Text>
-      </View>
-    );
-  }
-
+function Badge({ label, tone }: { label: string; tone: keyof typeof badgeStyles }) {
+  const style = badgeStyles[tone];
   return (
-    <View className="rounded-full bg-gray-100 px-3 py-1">
-      <Text className="text-xs font-extrabold text-text-secondary">{label}</Text>
+    <View className={`max-w-full shrink-0 self-start rounded-full px-3 py-1 ${style.background}`}>
+      <Text className={`text-xs font-extrabold ${style.text}`}>{label}</Text>
     </View>
   );
 }
