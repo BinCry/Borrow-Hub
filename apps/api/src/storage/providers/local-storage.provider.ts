@@ -85,8 +85,8 @@ export class LocalStorageProvider implements IStorageProvider {
 
   async readFile(key: string): Promise<Buffer> {
     const normalizedKey = normalizeStorageKey(key);
-    if (!normalizedKey.startsWith('assets/')) {
-      throw new BadRequestException('Only asset images can be read here');
+    if (!normalizedKey.startsWith('assets/') && !normalizedKey.startsWith('secure/')) {
+      throw new BadRequestException('Invalid file storage namespace');
     }
     return readFile(this.resolveStoragePath(normalizedKey));
   }

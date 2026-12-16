@@ -33,6 +33,11 @@ export class StorageService {
     return this.assetProvider.readFile(normalizedKey);
   }
 
+  readSensitiveDocument(key: string) {
+    const normalizedKey = key.startsWith('secure/') ? key : `secure/${key}`;
+    return this.sensitiveProvider.readFile(normalizedKey);
+  }
+
   uploadSensitiveDocument(key: string, buffer: Buffer, mimeType: string) {
     return this.sensitiveProvider.uploadFile(`secure/${key}`, buffer, {
       contentType: mimeType,
@@ -40,9 +45,9 @@ export class StorageService {
     });
   }
 
-  getSignedUrlForSensitiveDocument(key: string) {
+  getSignedUrlForSensitiveDocument(key: string, expiresInMinutes?: number) {
     const normalizedKey = key.startsWith('secure/') ? key : `secure/${key}`;
-    return this.sensitiveProvider.getSignedUrl(normalizedKey);
+    return this.sensitiveProvider.getSignedUrl(normalizedKey, expiresInMinutes);
   }
 
   deleteSensitiveDocument(key: string) {
