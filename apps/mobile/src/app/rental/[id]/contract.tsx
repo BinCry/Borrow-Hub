@@ -110,6 +110,10 @@ export default function ContractScreen() {
   const statusText = contract?.status === 'PENDING_SIGNATURE' && signedCount > 0
     ? `${signedCount}/2 đã ký`
     : contract ? labels[contract.status] ?? contract.status : '';
+  const paymentStatus = contract?.snapshot?.payment?.status;
+  const paymentLabel = paymentStatus === 'SIMULATED_PAID'
+    ? 'Đã thu tiền'
+    : paymentStatus === 'UNPAID' ? 'Chưa thu tiền' : null;
   const previewMessage = previewFailed
     ? 'Không thể hiển thị PDF. Vui lòng tải lại.'
     : 'Không thể tải hợp đồng. Vui lòng bấm Tải lại.';
@@ -140,6 +144,9 @@ export default function ContractScreen() {
               {active ? <CheckCircle2 size={13} color={colors.primary.dark} /> : <Clock size={13} color={colors.text.secondary} />}
               <Text className={`text-xs font-semibold ${active ? 'text-primary-dark' : 'text-text-secondary'}`}>{statusText}</Text>
             </View>
+            {paymentLabel ? (
+              <Text className="text-xs font-semibold text-text-secondary">{paymentLabel}</Text>
+            ) : null}
           </View>
         ) : null}
       </View>

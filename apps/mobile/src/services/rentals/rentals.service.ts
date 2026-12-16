@@ -149,6 +149,11 @@ export const RentalsService = {
     return mapRental(response.data);
   },
 
+  async continueToContract(id: string): Promise<Rental> {
+    const response = await apiClient.post<ApiRental>(`/rentals/${id}/continue-to-contract`);
+    return mapRental(response.data);
+  },
+
   async reportIssue(id: string, payload: ReportIssuePayload): Promise<unknown> {
     const response = await apiClient.post(`/rentals/${id}/report-issue`, payload);
     return response.data;

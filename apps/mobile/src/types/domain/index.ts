@@ -181,6 +181,10 @@ export interface RentalContract {
       deliveryMethod?: string | null;
       routingMode?: string;
     };
+    payment?: {
+      provider: string;
+      status?: string;
+    };
     chainOfCustody?: {
       checkpointIds: string[];
       requiredStages: string[];

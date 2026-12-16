@@ -22,6 +22,7 @@ import {
   PaymentStatus,
   PayoutStatus,
   Prisma,
+  RefundStatus,
   RentalStatus,
   ReviewStatus,
   RoleName,
@@ -35,7 +36,7 @@ import { PrismaService } from '../database/prisma.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { RiskService } from '../risk/risk.service';
 import { TrustScoreService } from '../trust-score/trust-score.service';
-import { ContractPdfService, RENTAL_CONTRACT_VERSION, type ContractSnapshot } from './contract-pdf.service';
+import { ContractPdfService, isPaymentDeferred, RENTAL_CONTRACT_VERSION, type ContractSnapshot } from './contract-pdf.service';
 import { contractV3LegalBasis } from './contract-pdf-v3-terms';
 import {
   ApproveRentalDto,
@@ -62,6 +63,14 @@ const RESERVED_RENTAL_STATUSES: RentalStatus[] = [
   RentalStatus.RETURN_PENDING,
   RentalStatus.OVERDUE,
 ];
+
+type ContractPayment = {
+  provider: PaymentProvider;
+  amount: number;
+  currency: string;
+  transactionId: string;
+  paidAt: Date;
+};
 
 @Injectable()
 export class RentalsService {
@@ -740,6 +749,72 @@ export class RentalsService {
     });
   }
 
+  async continueToContract(rentalId: string, currentUser: AuthenticatedUser) {
+    const rental = await this.findAccessibleRental(rentalId, currentUser);
+    this.assertRenter(rental.renterId, currentUser);
+    const paymentWindowMs = await this.getPaymentWindowMs();
+
+    const result = await this.prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT 1 FROM "rental_requests" WHERE id = ${rentalId} FOR UPDATE`;
+      const current = await tx.rentalRequest.findUniqueOrThrow({
+        where: { id: rentalId },
+        include: this.rentalInclude(),
+      });
+      if (
+        current.status === RentalStatus.AWAITING_SIGNATURE &&
+        isPaymentDeferred(current.contract?.snapshot)
+      ) {
+        return { rental: current, created: false };
+      }
+
+      this.assertStatus(current.status, [RentalStatus.AWAITING_PAYMENT]);
+      const now = new Date();
+      if (current.updatedAt.getTime() + paymentWindowMs <= now.getTime()) {
+        throw new ConflictException('Đơn đã hết thời gian chuyển sang ký hợp đồng.');
+      }
+      const hasPaymentActivity = current.payments.some((payment) =>
+        payment.paidAt || (payment.status !== PaymentStatus.PENDING && payment.status !== PaymentStatus.FAILED),
+      );
+      if (current.contract || current.payout || hasPaymentActivity) {
+        throw new ConflictException('Đơn này đã có giao dịch cần xử lý.');
+      }
+
+      const commission = await this.getOwnerCommissionAmount(current.rentalFee);
+      await this.createPendingContract(tx, current, now, commission);
+      const updated = await tx.rentalRequest.update({
+        where: { id: rentalId },
+        data: { status: RentalStatus.AWAITING_SIGNATURE },
+        include: this.rentalInclude(),
+      });
+      return { rental: updated, created: true };
+    });
+
+    if (result.created) {
+      await Promise.allSettled([
+        this.auditService.create({
+          actorId: currentUser.id,
+          action: 'rental.payment_deferred',
+          entityType: 'rental',
+          entityId: rentalId,
+          afterData: {
+            totalAmount: result.rental.totalAmount,
+            currency: result.rental.currency,
+            status: result.rental.status,
+          },
+        }),
+        this.notificationsService.createMany([result.rental.ownerId, result.rental.renterId], {
+          type: NotificationType.CONTRACT_READY,
+          metadata: { rentalId, assetId: result.rental.assetId },
+          title: 'Hợp đồng điện tử đã sẵn sàng',
+          content: `Đơn thuê "${result.rental.asset.title}" đang chờ hai bên ký hợp đồng. Đơn chưa thu tiền.`,
+          referenceType: 'rental',
+          referenceId: rentalId,
+        }),
+      ]);
+    }
+    return result.rental;
+  }
+
   async settleVerifiedPayment(
     paymentId: string,
     providerTransactionId: string,
@@ -748,6 +823,7 @@ export class RentalsService {
     const paymentForCommission = await this.prisma.payment.findUnique({
       where: { id: paymentId },
       select: {
+        rentalId: true,
         rental: {
           select: {
             rentalFee: true,
@@ -760,10 +836,12 @@ export class RentalsService {
       throw new NotFoundException('Payment not found');
     }
 
-    const commissionAmount = await this.getOwnerCommissionAmount(
-      paymentForCommission.rental.rentalFee,
-    );
+    const [commissionAmount, paymentWindowMs] = await Promise.all([
+      this.getOwnerCommissionAmount(paymentForCommission.rental.rentalFee),
+      this.getPaymentWindowMs(),
+    ]);
     const settlement = await this.prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT 1 FROM "rental_requests" WHERE id = ${paymentForCommission.rentalId} FOR UPDATE`;
       await tx.$queryRaw`SELECT 1 FROM "payments" WHERE id = ${paymentId} FOR UPDATE`;
       const payment = await tx.payment.findUnique({
         where: { id: paymentId },
@@ -782,12 +860,11 @@ export class RentalsService {
         throw new NotFoundException('Rental request not found');
       }
 
-      if (payment.status === PaymentStatus.SUCCESS) {
+      if (payment.paidAt || payment.status === PaymentStatus.SUCCESS) {
         return { rental, newlySettled: false };
       }
 
-      this.assertStatus(rental.status, [RentalStatus.AWAITING_PAYMENT]);
-
+      const deferred = isPaymentDeferred(rental.contract?.snapshot);
       if (
         payment.payerId !== rental.renterId ||
         payment.amount !== rental.totalAmount ||
@@ -796,46 +873,50 @@ export class RentalsService {
         throw new ConflictException('Payment does not match the rental balance');
       }
 
-      const contractNumber = this.generateContractNumber(rental.id);
       const paidAt = new Date();
-      const [parties, cancellation, lateFeeRate] = await Promise.all([
-        tx.user.findMany({
-          where: { id: { in: [rental.ownerId, rental.renterId] } },
-          select: {
-            id: true,
-            verification: { select: { verificationStatus: true, maskedDocumentNumber: true } },
-            addresses: {
-              where: { isDefault: true },
-              orderBy: [{ updatedAt: 'desc' }, { id: 'asc' }],
-              take: 1,
-              select: { addressLine: true, ward: true, district: true, city: true },
-            },
+      const justExpired = rental.status === RentalStatus.AWAITING_PAYMENT &&
+        rental.updatedAt.getTime() + paymentWindowMs <= paidAt.getTime();
+      if (deferred && payment.provider === PaymentProvider.SANDBOX) {
+        throw new ConflictException('Đơn này đã chuyển sang ký hợp đồng trước khi thanh toán.');
+      }
+      if (deferred || justExpired || rental.status === RentalStatus.EXPIRED || rental.status === RentalStatus.CANCELLED) {
+        const expiredRental = justExpired
+          ? await tx.rentalRequest.update({
+              where: { id: rental.id },
+              data: { status: RentalStatus.EXPIRED },
+              include: this.rentalInclude(),
+            })
+          : rental;
+        if (payment.provider === PaymentProvider.SANDBOX) {
+          return { rental: expiredRental, newlySettled: false, sandboxExpired: true };
+        }
+        await tx.payment.update({
+          where: { id: payment.id },
+          data: {
+            providerTransactionId,
+            status: PaymentStatus.SUCCESS,
+            paidAt,
+            ...(paymentMetadata ? { metadata: paymentMetadata } : {}),
           },
-        }),
-        this.getRentalCancellationPolicy(),
-        this.getNumericConfig('late_fee_rate', 0),
-      ]);
-      const identity = new Map(parties.map((party) => {
-        const lastDigits = party.verification?.maskedDocumentNumber?.replace(/\D/g, '').slice(-4);
-        const address = party.addresses[0];
-        return [party.id, {
-          verificationStatus: party.verification?.verificationStatus ?? 'NOT_STARTED',
-          maskedIdentity: lastDigits?.length === 4 ? `•••• ${lastDigits}` : null,
-          contactAddress: address ? [address.addressLine, address.ward, address.district, address.city].filter(Boolean).join(', ') : null,
-        }] as const;
-      }));
-      const contractSnapshot = this.buildContractSnapshot(
-        rental,
-        contractNumber,
-        commissionAmount,
-        { ...payment, transactionId: providerTransactionId, paidAt },
-        identity,
-        { ...cancellation, lateFeeRate, listingCancellationPolicy: rental.asset.cancellationPolicy },
-      );
-      const contractHash = createHash('sha256')
-        .update(JSON.stringify(contractSnapshot))
-        .digest('hex');
+        });
+        await tx.refund.create({
+          data: {
+            paymentId: payment.id,
+            amount: payment.amount,
+            reason: deferred
+              ? 'Verified transfer received after online payment was skipped'
+              : 'Verified transfer received after the rental expired or was cancelled',
+            status: RefundStatus.PENDING,
+          },
+        });
+        const rentalWithRefund = await tx.rentalRequest.findUniqueOrThrow({
+          where: { id: rental.id },
+          include: this.rentalInclude(),
+        });
+        return { rental: rentalWithRefund, newlySettled: false };
+      }
 
+      this.assertStatus(rental.status, [RentalStatus.AWAITING_PAYMENT]);
       await tx.payment.update({
         where: { id: payment.id },
         data: {
@@ -864,23 +945,10 @@ export class RentalsService {
         },
       });
 
-      await tx.rentalContract.upsert({
-        where: { rentalId: rental.id },
-        update: {
-          contractNumber,
-          version: contractSnapshot.version,
-          snapshot: contractSnapshot,
-          contentHash: contractHash,
-          status: ContractStatus.PENDING_SIGNATURE,
-        },
-        create: {
-          rentalId: rental.id,
-          contractNumber,
-          version: contractSnapshot.version,
-          snapshot: contractSnapshot,
-          contentHash: contractHash,
-          status: ContractStatus.PENDING_SIGNATURE,
-        },
+      await this.createPendingContract(tx, rental, paidAt, commissionAmount, {
+        ...payment,
+        transactionId: providerTransactionId,
+        paidAt,
       });
 
       const updatedRental = await tx.rentalRequest.update({
@@ -894,6 +962,9 @@ export class RentalsService {
       return { rental: updatedRental, newlySettled: true };
     });
 
+    if (settlement.sandboxExpired) {
+      throw new ConflictException('The payment window has expired');
+    }
     if (!settlement.newlySettled) {
       return settlement.rental;
     }
@@ -2043,6 +2114,10 @@ export class RentalsService {
     return config ? Number(config.value) : fallback;
   }
 
+  private async getPaymentWindowMs() {
+    return (await this.getNumericConfig('payment_window_minutes', 30)) * 60_000;
+  }
+
   private async getRentalCancellationPolicy() {
     const [fullRefundHours, partialRefundPercent] = await Promise.all([
       this.getNumericConfig('renter_cancel_full_refund_hours', 24),
@@ -2127,11 +2202,79 @@ export class RentalsService {
     return `BH-${yyyy}${mm}${dd}-${suffix}`;
   }
 
+  private async createPendingContract(
+    tx: Prisma.TransactionClient,
+    rental: Awaited<ReturnType<RentalsService['findAccessibleRental']>>,
+    createdAt: Date,
+    commissionAmount: number,
+    payment?: ContractPayment,
+  ) {
+    const contractNumber = this.generateContractNumber(rental.id);
+    const [parties, cancellation, lateFeeRate] = await Promise.all([
+      tx.user.findMany({
+        where: { id: { in: [rental.ownerId, rental.renterId] } },
+        select: {
+          id: true,
+          verification: { select: { verificationStatus: true, maskedDocumentNumber: true } },
+          addresses: {
+            where: { isDefault: true },
+            orderBy: [{ updatedAt: 'desc' }, { id: 'asc' }],
+            take: 1,
+            select: { addressLine: true, ward: true, district: true, city: true },
+          },
+        },
+      }),
+      this.getRentalCancellationPolicy(),
+      this.getNumericConfig('late_fee_rate', 0),
+    ]);
+    const identity = new Map(parties.map((party) => {
+      const lastDigits = party.verification?.maskedDocumentNumber?.replace(/\D/g, '').slice(-4);
+      const address = party.addresses[0];
+      return [party.id, {
+        verificationStatus: party.verification?.verificationStatus ?? 'NOT_STARTED',
+        maskedIdentity: lastDigits?.length === 4 ? `•••• ${lastDigits}` : null,
+        contactAddress: address ? [address.addressLine, address.ward, address.district, address.city].filter(Boolean).join(', ') : null,
+      }] as const;
+    }));
+    const contractSnapshot = this.buildContractSnapshot(
+      rental,
+      contractNumber,
+      commissionAmount,
+      createdAt,
+      payment,
+      identity,
+      { ...cancellation, lateFeeRate, listingCancellationPolicy: rental.asset.cancellationPolicy },
+    );
+    const contractHash = createHash('sha256')
+      .update(JSON.stringify(contractSnapshot))
+      .digest('hex');
+
+    await tx.rentalContract.upsert({
+      where: { rentalId: rental.id },
+      update: {
+        contractNumber,
+        version: contractSnapshot.version,
+        snapshot: contractSnapshot,
+        contentHash: contractHash,
+        status: ContractStatus.PENDING_SIGNATURE,
+      },
+      create: {
+        rentalId: rental.id,
+        contractNumber,
+        version: contractSnapshot.version,
+        snapshot: contractSnapshot,
+        contentHash: contractHash,
+        status: ContractStatus.PENDING_SIGNATURE,
+      },
+    });
+  }
+
   private buildContractSnapshot(
     rental: Awaited<ReturnType<RentalsService['findAccessibleRental']>>,
     contractNumber: string,
     ownerCommissionAmount: number,
-    payment: { provider: PaymentProvider; amount: number; currency: string; transactionId: string; paidAt: Date },
+    createdAt: Date,
+    payment: ContractPayment | undefined,
     identity: ReadonlyMap<string, Pick<ContractSnapshot['owner'], 'verificationStatus' | 'maskedIdentity' | 'contactAddress'>>,
     terms: NonNullable<ContractSnapshot['terms']>,
   ) {
@@ -2144,12 +2287,15 @@ export class RentalsService {
       rental.deliveryMethod?.toUpperCase() === 'PARTNER'
         ? 'HIGH_RISK_CERTIFIED_PARTNER'
         : 'LOW_RISK_SELF_HANDOFF';
+    const demoPaymentEnabled =
+      this.configService?.get<string>('NODE_ENV') !== 'production' &&
+      this.configService?.get<boolean>('PAYMENT_DEMO_ENABLED') === true;
 
     return {
       contractCode: contractNumber,
       version: RENTAL_CONTRACT_VERSION,
       bookingId: rental.id,
-      createdAtTimestamp: payment.paidAt.toISOString(),
+      createdAtTimestamp: createdAt.toISOString(),
       legalBasis: contractV3LegalBasis,
       owner: {
         id: rental.owner.id,
@@ -2216,8 +2362,8 @@ export class RentalsService {
         deliveryFee: rental.deliveryFee,
         lateFee: rental.lateFee,
         depositAmount: rental.depositAmount,
-        totalAmount: payment.amount,
-        currency: payment.currency,
+        totalAmount: payment?.amount ?? rental.totalAmount,
+        currency: payment?.currency ?? rental.currency,
         deliveryMethod: rental.deliveryMethod,
         routingMode,
         pickupLocation: [rental.asset.meetingPoint, rental.asset.ward, rental.asset.district, rental.asset.city].filter(Boolean).join(', ') || null,
@@ -2227,11 +2373,14 @@ export class RentalsService {
           paidAt: rental.payout.paidAt?.toISOString() ?? null,
         } : undefined,
       },
-      payment: {
+      payment: payment ? {
         provider: payment.provider,
         transactionId: payment.transactionId,
         confirmedAt: payment.paidAt.toISOString(),
         status: 'SUCCESS',
+      } : {
+        provider: 'DEFERRED',
+        status: demoPaymentEnabled ? 'SIMULATED_PAID' : 'UNPAID',
       },
       terms: {
         ...terms,
@@ -2241,7 +2390,7 @@ export class RentalsService {
         cancellationPolicyVersion: 'Cấu hình tại thời điểm tạo hợp đồng',
         damagePolicyName: 'Chính sách hư hỏng và mất mát RentLoop',
         damagePolicyVersion: 'Theo Điều 7 và Phụ lục 4',
-        snapshotTimestamp: payment.paidAt.toISOString(),
+        snapshotTimestamp: createdAt.toISOString(),
         snapshotId: contractNumber,
       },
       chainOfCustody: {

@@ -1,4 +1,4 @@
-import { PaymentProvider, PaymentStatus, RentalStatus } from '@prisma/client';
+import { PaymentProvider, PaymentStatus, RefundStatus, RentalStatus } from '@prisma/client';
 import type { AuthenticatedUser } from '../common/interfaces/authenticated-request.interface';
 import { ContractPdfService } from './contract-pdf.service';
 import { RentalsService } from './rentals.service';
@@ -75,6 +75,7 @@ describe('RentalsService recordPayment', () => {
   const prisma = {
     rentalRequest: {
       findUnique: jest.fn(),
+      findUniqueOrThrow: jest.fn(),
       update: jest.fn(),
       updateMany: jest.fn(),
     },
@@ -87,6 +88,7 @@ describe('RentalsService recordPayment', () => {
     payout: {
       upsert: jest.fn(),
     },
+    refund: { create: jest.fn() },
     rentalContract: {
       upsert: jest.fn(),
     },
@@ -147,7 +149,7 @@ describe('RentalsService recordPayment', () => {
     prisma.payment.findFirst.mockResolvedValue(null);
     prisma.payment.create.mockResolvedValue(pendingPayment);
     prisma.payment.findUnique
-      .mockResolvedValueOnce({ rental: { rentalFee: rental.rentalFee } })
+      .mockResolvedValueOnce({ rentalId: rental.id, rental: { rentalFee: rental.rentalFee } })
       .mockResolvedValueOnce(pendingPayment);
     prisma.systemConfig.findUnique.mockResolvedValue(null);
     prisma.user.findMany.mockResolvedValue([]);
@@ -164,6 +166,89 @@ describe('RentalsService recordPayment', () => {
       trustScoreService as never,
       configService as never,
     );
+  });
+
+  it.each([
+    { environment: 'development', demoEnabled: false, status: 'UNPAID' },
+    { environment: 'development', demoEnabled: true, status: 'SIMULATED_PAID' },
+    { environment: 'production', demoEnabled: true, status: 'UNPAID' },
+  ])('creates a deferred contract with $status in $environment (demo: $demoEnabled)', async ({ environment, demoEnabled, status }) => {
+    configService.get.mockImplementation((key: string) => {
+      if (key === 'NODE_ENV') return environment;
+      if (key === 'PAYMENT_DEMO_ENABLED') return demoEnabled;
+      return undefined;
+    });
+    const current = { ...rental, updatedAt: new Date() };
+    prisma.rentalRequest.findUnique.mockResolvedValue(current);
+    prisma.rentalRequest.findUniqueOrThrow.mockResolvedValue(current);
+    prisma.rentalRequest.update.mockResolvedValue({
+      ...current,
+      status: RentalStatus.AWAITING_SIGNATURE,
+    });
+
+    await expect(service.continueToContract(rental.id, renterUser)).resolves.toMatchObject({
+      status: RentalStatus.AWAITING_SIGNATURE,
+      totalAmount: rental.totalAmount,
+    });
+    expect(prisma.rentalContract.upsert).toHaveBeenCalledWith(expect.objectContaining({
+      create: expect.objectContaining({
+        snapshot: expect.objectContaining({
+          payment: { provider: 'DEFERRED', status },
+          rental: expect.objectContaining({
+            totalAmount: rental.totalAmount,
+            rentalFee: rental.rentalFee,
+          }),
+        }),
+      }),
+    }));
+    expect(prisma.payment.create).not.toHaveBeenCalled();
+    expect(prisma.payment.update).not.toHaveBeenCalled();
+    expect(prisma.payout.upsert).not.toHaveBeenCalled();
+  });
+
+  it('does not recreate a contract when the renter retries after skipping payment', async () => {
+    const current = {
+      ...rental,
+      status: RentalStatus.AWAITING_SIGNATURE,
+      contract: { snapshot: { payment: { provider: 'DEFERRED', status: 'UNPAID' } } },
+    };
+    prisma.rentalRequest.findUnique.mockResolvedValue(current);
+    prisma.rentalRequest.findUniqueOrThrow.mockResolvedValue(current);
+
+    await expect(service.continueToContract(rental.id, renterUser)).resolves.toEqual(current);
+    expect(prisma.rentalContract.upsert).not.toHaveBeenCalled();
+    expect(notificationsService.createMany).not.toHaveBeenCalled();
+  });
+
+  it('rejects the payment shortcut when the caller is not the renter', async () => {
+    prisma.rentalRequest.findUnique.mockResolvedValue(rental);
+
+    await expect(service.continueToContract(rental.id, ownerUser)).rejects.toThrow(
+      'Only the renter can perform this action',
+    );
+    expect(prisma.rentalContract.upsert).not.toHaveBeenCalled();
+  });
+
+  it('queues a refund for a verified transfer after the rental has already bypassed payment', async () => {
+    const current = {
+      ...rental,
+      status: RentalStatus.AWAITING_SIGNATURE,
+      contract: { snapshot: { payment: { provider: 'DEFERRED', status: 'UNPAID' } } },
+    };
+    const transfer = { ...pendingPayment, provider: PaymentProvider.SEPAY };
+    prisma.rentalRequest.findUnique.mockResolvedValue(current);
+    prisma.rentalRequest.findUniqueOrThrow.mockResolvedValue(current);
+    prisma.payment.findUnique.mockReset()
+      .mockResolvedValueOnce({ rentalId: rental.id, rental: { rentalFee: rental.rentalFee } })
+      .mockResolvedValueOnce(transfer);
+
+    await service.settleVerifiedPayment(transfer.id, 'sepay:late-transfer');
+
+    expect(prisma.refund.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({ paymentId: transfer.id, amount: transfer.amount, status: RefundStatus.PENDING }),
+    });
+    expect(prisma.payout.upsert).not.toHaveBeenCalled();
+    expect(prisma.rentalContract.upsert).not.toHaveBeenCalled();
   });
 
   it('allows the other rental participant to confirm a pending demo QR', async () => {
@@ -216,12 +301,39 @@ describe('RentalsService recordPayment', () => {
 
   it('does not append another event or notification when an already settled payment is retried', async () => {
     prisma.payment.findUnique.mockReset()
-      .mockResolvedValueOnce({ rental: { rentalFee: rental.rentalFee } })
+      .mockResolvedValueOnce({ rentalId: rental.id, rental: { rentalFee: rental.rentalFee } })
       .mockResolvedValueOnce({ ...pendingPayment, status: PaymentStatus.SUCCESS });
     await service.settleVerifiedPayment(pendingPayment.id, 'same-provider-transaction');
     expect(chatService.appendSystemMessageForRental).not.toHaveBeenCalled();
     expect(notificationsService.createMany).not.toHaveBeenCalled();
     expect(prisma.payment.update).not.toHaveBeenCalled();
+  });
+
+  it('queues one refund and creates no contract when a verified transfer reaches an expired hold', async () => {
+    const lateRental = { ...rental, updatedAt: new Date(Date.now() - 31 * 60_000) };
+    const expired = { ...lateRental, status: RentalStatus.EXPIRED };
+    const bankPayment = { ...pendingPayment, provider: PaymentProvider.SEPAY };
+    prisma.rentalRequest.findUnique.mockResolvedValueOnce(lateRental).mockResolvedValueOnce(expired);
+    prisma.rentalRequest.update.mockResolvedValue(expired);
+    prisma.rentalRequest.findUniqueOrThrow.mockResolvedValue(expired);
+    prisma.payment.findUnique.mockReset()
+      .mockResolvedValueOnce({ rentalId: rental.id, rental: { rentalFee: rental.rentalFee } })
+      .mockResolvedValueOnce(bankPayment)
+      .mockResolvedValueOnce({ rentalId: rental.id, rental: { rentalFee: rental.rentalFee } })
+      .mockResolvedValueOnce({ ...bankPayment, paidAt: new Date(), status: PaymentStatus.SUCCESS });
+
+    await expect(service.settleVerifiedPayment(bankPayment.id, 'sepay:late'))
+      .resolves.toMatchObject({ status: RentalStatus.EXPIRED });
+    await service.settleVerifiedPayment(bankPayment.id, 'sepay:late');
+
+    expect(prisma.refund.create).toHaveBeenCalledTimes(1);
+    expect(prisma.refund.create).toHaveBeenCalledWith({ data: expect.objectContaining({
+      paymentId: bankPayment.id,
+      amount: bankPayment.amount,
+      status: RefundStatus.PENDING,
+    }) });
+    expect(prisma.rentalContract.upsert).not.toHaveBeenCalled();
+    expect(prisma.payout.upsert).not.toHaveBeenCalled();
   });
 
   it('settles a sandbox payment once and emits payment and contract notifications', async () => {
@@ -299,7 +411,7 @@ describe('RentalsService recordPayment', () => {
     };
     const payment = { ...pendingPayment, provider: PaymentProvider.SEPAY, amount: paidRental.totalAmount };
     prisma.payment.findUnique.mockReset()
-      .mockResolvedValueOnce({ rental: { rentalFee: rent } })
+      .mockResolvedValueOnce({ rentalId: paidRental.id, rental: { rentalFee: rent } })
       .mockResolvedValueOnce(payment);
     prisma.rentalRequest.findUnique.mockResolvedValue(paidRental);
     prisma.user.findMany.mockResolvedValue([

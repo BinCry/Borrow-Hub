@@ -129,6 +129,14 @@ export class RentalsController {
     return this.rentalsService.confirmDemoPayment(rentalId, currentUser);
   }
 
+  @Post(':rentalId/continue-to-contract')
+  continueToContract(
+    @Param('rentalId') rentalId: string,
+    @CurrentUser() currentUser: AuthenticatedUser,
+  ) {
+    return this.rentalsService.continueToContract(rentalId, currentUser);
+  }
+
   @Post(':rentalId/sign')
   signContract(
     @Param('rentalId') rentalId: string,

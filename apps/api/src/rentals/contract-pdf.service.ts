@@ -6,6 +6,10 @@ import { drawContractV3 } from './contract-pdf-v3';
 
 export const RENTAL_CONTRACT_VERSION = 3;
 
+export function isPaymentDeferred(snapshot: unknown): boolean {
+  return (snapshot as { payment?: { provider?: string } } | null)?.payment?.provider === 'DEFERRED';
+}
+
 type ContractParty = {
   id: string;
   fullName: string;

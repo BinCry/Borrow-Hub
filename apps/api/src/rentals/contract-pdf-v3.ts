@@ -73,7 +73,18 @@ export function drawContractV3(doc: any, contract: ContractPdfInput, snapshot: C
   const partner = rental.routingMode === 'HIGH_RISK_CERTIFIED_PARTNER';
   const delivery = labels[rental.deliveryMethod?.toUpperCase() ?? ''] ?? missing;
   const route = partner ? 'Giao nhận qua đối tác (Partner)' : 'Hai bên trực tiếp giao nhận (Self-handoff)';
-  const [paymentMethod, provider] = providers[payment?.provider ?? ''] ?? [missing, missing];
+  const paymentDeferred = payment?.provider === 'DEFERRED';
+  const simulatedPayment = payment?.status === 'SIMULATED_PAID';
+  const [paymentMethod, provider] = simulatedPayment
+    ? ['Thanh toán demo', 'Không áp dụng']
+    : paymentDeferred
+      ? ['Ký trước, thanh toán sau', 'Chưa ghi nhận']
+      : (providers[payment?.provider ?? ''] ?? [missing, missing]);
+  const paymentStatus = simulatedPayment
+    ? 'Đã thu tiền'
+    : paymentDeferred
+      ? 'Chưa thu tiền'
+      : (payment?.confirmedAt ? `Đã ghi nhận lúc ${date(payment.confirmedAt)}` : (payment?.status ?? missing));
   const paymentId = value(payment?.transactionId);
   const platform = snapshot.platform;
   const supportContact = [platform?.supportEmail, platform?.supportPhone].filter(Boolean).join(' / ') || 'Mục Hỗ trợ trên RentLoop';
@@ -329,7 +340,7 @@ export function drawContractV3(doc: any, contract: ContractPdfInput, snapshot: C
     ['Phương thức thanh toán', paymentMethod],
     ['Nhà cung cấp thanh toán', provider],
     ['Mã giao dịch', paymentId],
-    ['Trạng thái thanh toán', payment?.confirmedAt ? `Đã ghi nhận lúc ${date(payment.confirmedAt)}` : (payment?.status ?? missing)],
+    ['Trạng thái thanh toán', paymentStatus],
   ]);
   heading('A. BẢNG KÊ KHOẢN THANH TOÁN');
   const partnerFee = rental.partnerTaskFee ?? 0;
@@ -348,7 +359,11 @@ export function drawContractV3(doc: any, contract: ContractPdfInput, snapshot: C
     ['Trạng thái đối soát', rental.settlement?.status ?? 'Chưa ghi nhận'],
     ['Thời điểm thanh toán cho Bên A', date(rental.settlement?.paidAt ?? rental.settlement?.scheduledAt)],
   ]);
-  body('RentLoop đối soát tiền thuê ròng cho Bên A sau khi hoàn trả và xử lý các vấn đề phát sinh (nếu có). Khoản đối soát này không cộng thêm vào tổng thanh toán của Bên B.');
+  body(simulatedPayment
+    ? 'Hợp đồng này sử dụng dữ liệu mẫu.'
+    : paymentDeferred
+      ? 'Hợp đồng được lập trước khi thanh toán. Các khoản tiền theo bảng kê vẫn giữ nguyên và chưa được RentLoop ghi nhận đã thu.'
+      : 'RentLoop đối soát tiền thuê ròng cho Bên A sau khi hoàn trả và xử lý các vấn đề phát sinh (nếu có). Khoản đối soát này không cộng thêm vào tổng thanh toán của Bên B.');
   heading('B. KHOẢN ĐẶT CỌC');
   const deposit = rental.depositAmount ?? 0;
   const depositNotApplicable = deposit <= 0;
