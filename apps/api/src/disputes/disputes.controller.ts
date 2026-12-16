@@ -1,5 +1,5 @@
-import { Body, Controller, Get, Param, Patch, Post, Query, UploadedFiles, UseInterceptors } from '@nestjs/common';
-import { FilesInterceptor } from '@nestjs/platform-express';
+import { Body, Controller, Get, Param, Patch, Post, Query, UploadedFile, UploadedFiles, UseInterceptors } from '@nestjs/common';
+import { FileInterceptor, FilesInterceptor } from '@nestjs/platform-express';
 import { RoleName } from '@prisma/client';
 import { CurrentUser } from '../common/decorators/current-user.decorator';
 import { Roles } from '../common/decorators/roles.decorator';
@@ -33,6 +33,18 @@ export class DisputesController {
     @Body() dto: CreateDisputeDto,
   ) {
     return this.disputesService.create(currentUser, dto);
+  }
+
+  @Post('rentals/:rentalId/evidence-photo')
+  @UseInterceptors(FileInterceptor('file', {
+    limits: { files: 1, fileSize: 15 * 1024 * 1024 },
+  }))
+  uploadEvidencePhoto(
+    @Param('rentalId') rentalId: string,
+    @CurrentUser() currentUser: AuthenticatedUser,
+    @UploadedFile() file?: { buffer: Buffer },
+  ) {
+    return this.disputesService.uploadEvidencePhoto(rentalId, currentUser, file);
   }
 
   @Post('ai-analyze')

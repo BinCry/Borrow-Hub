@@ -10,11 +10,13 @@ import {
   ServiceUnavailableException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import { randomUUID } from 'node:crypto';
 import sharp from 'sharp';
 import {
   AnalyticsEventType,
   DisputeEventType,
   DisputeStatus,
+  EvidenceType,
   HandoverStatus,
   HandoverType,
   NotificationType,
@@ -587,22 +589,78 @@ export class DisputesService implements OnModuleInit, OnModuleDestroy {
     return dispute;
   }
 
-  listMine(currentUser: AuthenticatedUser, query: DisputeQueryDto) {
+  async uploadEvidencePhoto(
+    rentalId: string,
+    currentUser: AuthenticatedUser,
+    file?: { buffer: Buffer },
+  ) {
+    const rental = await this.prisma.rentalRequest.findUnique({
+      where: { id: rentalId },
+      select: { ownerId: true, renterId: true },
+    });
+    if (!rental) throw new NotFoundException('Rental request not found');
+    if (![rental.ownerId, rental.renterId].includes(currentUser.id) && !this.isStaff(currentUser)) {
+      throw new ForbiddenException('You cannot upload evidence for this rental');
+    }
+    if (!file?.buffer.length) throw new BadRequestException('Evidence photo is required');
+
+    let image: Buffer;
+    try {
+      const source = sharp(file.buffer, { limitInputPixels: 25_000_000 });
+      const { format } = await source.metadata();
+      if (!format || !['jpeg', 'png', 'webp', 'heif'].includes(format)) {
+        throw new Error('Unsupported image format');
+      }
+      image = await source.rotate()
+        .resize({ width: 1800, height: 1800, fit: 'inside', withoutEnlargement: true })
+        .webp({ quality: 85 })
+        .toBuffer();
+    } catch {
+      throw new BadRequestException('Evidence must be a supported photo');
+    }
+
+    const key = await this.storageService.uploadSensitiveDocument(
+      `dispute-evidence/${randomUUID()}.webp`,
+      image,
+      'image/webp',
+    );
+    try {
+      return await this.prisma.evidence.create({
+        data: {
+          rentalId,
+          uploadedBy: currentUser.id,
+          type: EvidenceType.PHOTO,
+          fileUrl: '',
+          fileKey: key,
+          metadata: { tag: 'DISPUTE', source: 'disputes.uploadEvidencePhoto' },
+        },
+        select: { id: true },
+      });
+    } catch (error) {
+      await this.storageService.deleteSensitiveDocument(key).catch(() => {
+        this.logger.warn('Could not remove an unlinked private evidence photo');
+      });
+      throw error;
+    }
+  }
+
+  async listMine(currentUser: AuthenticatedUser, query: DisputeQueryDto) {
     const where: Prisma.DisputeWhereInput = {
       hiddenAt: null,
       ...(query.status ? { status: query.status } : {}),
       ...this.buildScopeFilter(currentUser, query.role),
     };
 
-    return this.prisma.dispute.findMany({
+    const disputes = await this.prisma.dispute.findMany({
       where,
       include: this.disputeInclude(),
       orderBy: [{ createdAt: 'desc' }],
     });
+    return Promise.all(disputes.map((dispute) => this.withEvidenceUrls(dispute)));
   }
 
-  listForStaff(query: DisputeQueryDto) {
-    return this.prisma.dispute.findMany({
+  async listForStaff(query: DisputeQueryDto) {
+    const disputes = await this.prisma.dispute.findMany({
       where: {
         hiddenAt: null,
         ...(query.status ? { status: query.status } : {}),
@@ -610,6 +668,7 @@ export class DisputesService implements OnModuleInit, OnModuleDestroy {
       include: this.disputeInclude(),
       orderBy: [{ createdAt: 'desc' }],
     });
+    return Promise.all(disputes.map((dispute) => this.withEvidenceUrls(dispute)));
   }
 
   async hide(disputeId: string, currentUser: AuthenticatedUser) {
@@ -647,7 +706,25 @@ export class DisputesService implements OnModuleInit, OnModuleDestroy {
   }
 
   async getById(disputeId: string, currentUser: AuthenticatedUser) {
-    return this.findAccessibleDispute(disputeId, currentUser);
+    return this.withEvidenceUrls(await this.findAccessibleDispute(disputeId, currentUser));
+  }
+
+  private async withEvidenceUrls(
+    dispute: Awaited<ReturnType<DisputesService['findAccessibleDispute']>>,
+  ) {
+    const evidences = await Promise.all(dispute.evidences.map(async (item) => {
+      const key = item.evidence.fileKey;
+      if (!key || !this.isPrivateDisputeEvidence(item.evidence)) return item;
+      const fileUrl = await this.storageService.getSignedUrlForSensitiveDocument(key, 15);
+      return { ...item, evidence: { ...item.evidence, fileUrl } };
+    }));
+    return { ...dispute, evidences };
+  }
+
+  private isPrivateDisputeEvidence(evidence: { fileKey: string | null; metadata: Prisma.JsonValue }) {
+    const metadata = evidence.metadata as { source?: string } | null;
+    return evidence.fileKey?.startsWith('secure/dispute-evidence/') &&
+      (metadata?.source === 'disputes.uploadEvidencePhoto' || metadata?.source === 'disputes.legacyEvidenceMigration');
   }
 
   async analyzeForDispute(
@@ -680,7 +757,9 @@ export class DisputesService implements OnModuleInit, OnModuleDestroy {
 
     const imageBuffers = await Promise.all([
       this.storageService.readAssetImage(before.fileKey),
-      this.storageService.readAssetImage(after.fileKey),
+      this.isPrivateDisputeEvidence(after)
+        ? this.storageService.readSensitiveDocument(after.fileKey)
+        : this.storageService.readAssetImage(after.fileKey),
     ]);
     const files = await Promise.all(imageBuffers.map(async (buffer, index) => {
       if (buffer.length > 15 * 1024 * 1024) {
@@ -773,16 +852,19 @@ export class DisputesService implements OnModuleInit, OnModuleDestroy {
           }, null);
         } catch (error) {
           this.logger.warn(`AI analysis failed for dispute ${dispute.id}: ${error instanceof Error ? error.message : String(error)}`);
+          const attempt = failed.length + 1;
           await this.prisma.disputeEvent.create({
             data: {
               disputeId: dispute.id,
               eventType: DisputeEventType.NOTE,
-              content: 'AI chưa thể phân tích ảnh. Hệ thống sẽ thử lại; admin vẫn có thể xem bằng chứng.',
+              content: attempt < 3
+                ? 'AI chưa thể phân tích ảnh. Hệ thống sẽ thử lại; admin vẫn có thể xem bằng chứng.'
+                : 'AI chưa phân tích được ảnh sau 3 lần thử. Quản trị viên vẫn có thể xem bằng chứng và xử lý hồ sơ.',
               metadata: {
                 kind: 'AI_ANALYSIS_FAILED',
                 assetImageId: before.id,
                 evidenceId: after.evidenceId,
-                attempt: failed.length + 1,
+                attempt,
               },
             },
           });
