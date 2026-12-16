@@ -117,11 +117,19 @@ export default function ProfileScreen() {
         <Text className="text-text-secondary text-center mb-8">
           Đăng nhập để quản lý tài sản, đơn thuê và tin nhắn của bạn
         </Text>
-        <TouchableOpacity 
-          className="bg-primary w-full py-4 rounded-xl items-center"
+        <TouchableOpacity
+          accessibilityRole="button"
+          accessibilityLabel="Đăng nhập/Đăng ký"
+          className="bg-primary w-full px-3 py-4 rounded-xl"
           onPress={() => router.push('/auth/login')}
         >
-          <Text className="text-white font-bold text-lg">Đăng nhập / Đăng ký</Text>
+          <Text
+            className="w-full text-center text-white font-bold text-lg"
+            numberOfLines={1}
+            adjustsFontSizeToFit
+          >
+            Đăng nhập/Đăng ký
+          </Text>
         </TouchableOpacity>
       </SafeAreaView>
     );

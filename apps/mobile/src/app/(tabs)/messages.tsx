@@ -1,4 +1,4 @@
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { isAxiosError } from 'axios';
 import { format } from 'date-fns';
 import { useRouter } from 'expo-router';
@@ -6,19 +6,19 @@ import { EyeOff, MessageCircle } from 'lucide-react-native';
 import { ActivityIndicator, Alert, FlatList, Text, TouchableOpacity, View } from 'react-native';
 import { Swipeable } from 'react-native-gesture-handler';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import { UserAvatar } from '../../components/UserAvatar';
 import { apiClient } from '../../services/api/client';
 import { ChatService } from '../../services/chat/chat.service';
 import { HiddenConversationsService } from '../../services/chat/hidden-conversations.service';
 import { useAuthStore } from '../../store/authStore';
 import { colors } from '../../theme/colors';
 import { User } from '../../types/domain';
-import { useEffect, useState } from 'react';
 
 export default function MessagesScreen() {
   const isAuthenticated = useAuthStore((state) => state.isAuthenticated);
   const logout = useAuthStore((state) => state.logout);
   const router = useRouter();
-  const [hiddenConversationIds, setHiddenConversationIds] = useState<string[] | null>(null);
+  const queryClient = useQueryClient();
   const conversationsQuery = useQuery({
     queryKey: ['conversations'],
     queryFn: ChatService.listMine,
@@ -29,28 +29,14 @@ export default function MessagesScreen() {
     queryFn: async () => (await apiClient.get<User>('/auth/me')).data,
     enabled: isAuthenticated,
   });
-  useEffect(() => {
-    if (!isAuthenticated) {
-      setHiddenConversationIds([]);
-      return;
-    }
-    if (!meQuery.data?.id) {
-      setHiddenConversationIds(null);
-      return;
-    }
-
-    let cancelled = false;
-    void HiddenConversationsService.list(meQuery.data.id)
-      .then((ids) => {
-        if (!cancelled) setHiddenConversationIds(ids);
-      })
-      .catch(() => {
-        if (!cancelled) setHiddenConversationIds([]);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [isAuthenticated, meQuery.data?.id]);
+  const userId = meQuery.data?.id;
+  const hiddenKey = ['conversations', 'hidden', userId] as const;
+  const { data: hiddenConversationIds, isLoading: loadingHidden } = useQuery({
+    queryKey: hiddenKey,
+    queryFn: () => HiddenConversationsService.list(userId!),
+    enabled: isAuthenticated && Boolean(userId),
+    retry: false,
+  });
 
   const confirmHide = (conversationId: string) => {
     if (!meQuery.data?.id) return;
@@ -63,7 +49,7 @@ export default function MessagesScreen() {
           text: 'Ẩn',
           onPress: () => {
             void HiddenConversationsService.hide(meQuery.data!.id, conversationId)
-              .then(setHiddenConversationIds)
+              .then((ids) => queryClient.setQueryData(hiddenKey, ids))
               .catch(() => Alert.alert('Không thể ẩn cuộc trò chuyện', 'Vui lòng thử lại sau.'));
           },
         },
@@ -84,7 +70,7 @@ export default function MessagesScreen() {
         </Text>
         <TouchableOpacity
           className="mt-6 min-h-12 w-full items-center justify-center rounded-xl bg-primary"
-          onPress={goToLogin}
+          onPress={() => router.push('/auth/login')}
         >
           <Text className="font-bold text-white">Đăng nhập</Text>
         </TouchableOpacity>
@@ -92,7 +78,7 @@ export default function MessagesScreen() {
     );
   }
 
-  const isLoading = conversationsQuery.isLoading || meQuery.isLoading || hiddenConversationIds === null;
+  const isLoading = conversationsQuery.isLoading || meQuery.isLoading || loadingHidden;
   const hasError = conversationsQuery.isError || meQuery.isError;
   const isUnauthorized =
     (isAxiosError(conversationsQuery.error) &&
@@ -209,4 +195,3 @@ export default function MessagesScreen() {
     </SafeAreaView>
   );
 }
-import { UserAvatar } from '../../components/UserAvatar';

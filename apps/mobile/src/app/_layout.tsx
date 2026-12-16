@@ -4,7 +4,7 @@ import { Image } from 'expo-image';
 import { Stack, useRouter, useSegments } from 'expo-router';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import * as SplashScreen from 'expo-splash-screen';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { StatusBar, StyleSheet, Text, View } from 'react-native';
 import Animated, {
   cancelAnimation,
@@ -30,6 +30,7 @@ import {
 } from '../services/realtime/realtime.service';
 import { RentalsService } from '../services/rentals/rentals.service';
 import { useAuthStore } from '../store/authStore';
+import { canVisitSignedOut } from '../utils/guest-routes';
 import { colors } from '../theme/colors';
 import { User } from '../types/domain';
 
@@ -131,10 +132,10 @@ export default function RootLayout() {
   const colorScheme = useColorScheme();
   const checkSession = useAuthStore((state) => state.checkSession);
   const isLoadingAuth = useAuthStore((state) => state.isLoading);
+  const isGuest = useAuthStore((state) => state.isGuest);
   const isAuthenticated = useAuthStore((state) => state.isAuthenticated);
   const [isNavigationReady, setIsNavigationReady] = useState(false);
   const [showLaunchExperience, setShowLaunchExperience] = useState(true);
-  const warmupStarted = useRef(false);
   const finishLaunchExperience = useCallback(() => {
     setShowLaunchExperience(false);
   }, []);
@@ -144,11 +145,10 @@ export default function RootLayout() {
   }, [checkSession]);
 
   useEffect(() => {
-    if (isLoadingAuth || warmupStarted.current) {
+    if (isLoadingAuth || isNavigationReady) {
       return;
     }
 
-    warmupStarted.current = true;
     let isMounted = true;
     const startedAt = Date.now();
     const warmup = warmApplication(isAuthenticated);
@@ -171,7 +171,7 @@ export default function RootLayout() {
     return () => {
       isMounted = false;
     };
-  }, [isAuthenticated, isLoadingAuth]);
+  }, [isAuthenticated, isLoadingAuth, isNavigationReady]);
 
   useEffect(() => {
     if (!isNavigationReady) {
@@ -189,12 +189,10 @@ export default function RootLayout() {
       return;
     }
 
-    // The public home/tabs screens are still mounted as the stack's default
-    // route. Send signed-out users to login before they can see them.
-    if (segments[0] !== 'auth') {
+    if (!canVisitSignedOut(segments, isGuest)) {
       router.replace('/auth/login');
     }
-  }, [isAuthenticated, isLoadingAuth, isNavigationReady, router, segments]);
+  }, [isAuthenticated, isGuest, isLoadingAuth, isNavigationReady, router, segments]);
 
   return (
     <QueryClientProvider client={queryClient}>

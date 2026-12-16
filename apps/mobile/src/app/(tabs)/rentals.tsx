@@ -35,7 +35,7 @@ export default function RentalsScreen() {
       <View className="px-4 py-4 bg-surface border-b border-border z-10">
         <View className="mb-4 flex-row items-center justify-between">
           <Text className="text-2xl font-bold text-text-primary">Đơn thuê</Text>
-          {activeTab === 'owner' ? (
+          {isAuthenticated && activeTab === 'owner' ? (
             <TouchableOpacity
               accessibilityLabel="Tạo bài đăng cho thuê"
               className="h-11 w-11 items-center justify-center rounded-full bg-primary"
@@ -94,7 +94,7 @@ export default function RentalsScreen() {
           </Text>
           <TouchableOpacity
             className="mt-6 min-h-12 w-full items-center justify-center rounded-xl bg-primary"
-            onPress={goToLogin}
+            onPress={() => router.push('/auth/login')}
           >
             <Text className="font-bold text-white">Đăng nhập</Text>
           </TouchableOpacity>

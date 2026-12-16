@@ -107,6 +107,7 @@ export default function LoginScreen() {
   const router = useRouter();
   const queryClient = useQueryClient();
   const setAuth = useAuthStore((state) => state.setAuth);
+  const enterGuestMode = useAuthStore((state) => state.enterGuestMode);
   const { width } = useWindowDimensions();
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isPasswordVisible, setIsPasswordVisible] = useState(false);
@@ -453,7 +454,10 @@ export default function LoginScreen() {
 
                 <Pressable
                   className="h-12 items-center justify-center rounded-2xl border border-primary/25 bg-white/45"
-                  onPress={() => router.replace('/(tabs)')}
+                  onPress={() => {
+                    enterGuestMode();
+                    router.replace('/(tabs)');
+                  }}
                   accessibilityRole="button"
                   accessibilityLabel="Tiếp tục khám phá không cần đăng nhập"
                   style={({ pressed }) => ({ opacity: pressed ? 0.7 : 1 })}

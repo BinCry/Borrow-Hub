@@ -64,6 +64,8 @@ async function getTokens(): Promise<StoredTokens> {
 
 interface AuthState extends StoredTokens {
   isAuthenticated: boolean;
+  isGuest: boolean;
+  enterGuestMode: () => void;
   isLoading: boolean;
   setAuth: (accessToken: string, refreshToken: string) => Promise<void>;
   logout: () => Promise<void>;
@@ -73,6 +75,8 @@ interface AuthState extends StoredTokens {
 export const useAuthStore = create<AuthState>((set) => ({
   ...emptyTokens,
   isAuthenticated: false,
+  isGuest: false,
+  enterGuestMode: () => set({ isGuest: true }),
   isLoading: true,
 
   setAuth: async (accessToken, refreshToken) => {
@@ -81,6 +85,7 @@ export const useAuthStore = create<AuthState>((set) => ({
       accessToken,
       refreshToken,
       isAuthenticated: true,
+      isGuest: false,
       isLoading: false,
     });
   },
@@ -92,6 +97,7 @@ export const useAuthStore = create<AuthState>((set) => ({
       set({
         ...emptyTokens,
         isAuthenticated: false,
+        isGuest: false,
         isLoading: false,
       });
     }
