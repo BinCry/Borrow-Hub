@@ -110,10 +110,10 @@ export default function ContractScreen() {
   const statusText = contract?.status === 'PENDING_SIGNATURE' && signedCount > 0
     ? `${signedCount}/2 đã ký`
     : contract ? labels[contract.status] ?? contract.status : '';
-  const paymentStatus = contract?.snapshot?.payment?.status;
-  const paymentLabel = paymentStatus === 'SIMULATED_PAID'
+  const payment = contract?.snapshot?.payment;
+  const paymentLabel = payment?.status === 'SIMULATED_PAID' || (payment?.provider === 'SANDBOX' && payment.status === 'SUCCESS')
     ? 'Đã thu tiền'
-    : paymentStatus === 'UNPAID' ? 'Chưa thu tiền' : null;
+    : payment?.status === 'UNPAID' ? 'Chưa thu tiền' : null;
   const previewMessage = previewFailed
     ? 'Không thể hiển thị PDF. Vui lòng tải lại.'
     : 'Không thể tải hợp đồng. Vui lòng bấm Tải lại.';

@@ -14,7 +14,7 @@ jest.mock('expo-router', () => ({
 jest.mock('../src/services/rentals/rentals.service', () => ({
   RentalsService: {
     getPaymentIntent: jest.fn(),
-    continueToContract: jest.fn(),
+    settleSandboxPayment: jest.fn(),
   },
 }));
 
@@ -60,12 +60,12 @@ test('shows the rental QR and opens the contract only after SePay confirms payme
 
   fireEvent.press(screen.getByRole('button', { name: 'Kiểm tra thanh toán' }));
   await waitFor(() => expect(mockReplace).toHaveBeenCalledWith('/rental/rental/contract'));
-  expect(RentalsService.continueToContract).not.toHaveBeenCalled();
+  expect(RentalsService.settleSandboxPayment).not.toHaveBeenCalled();
 });
 
-test('opens the sandbox contract after a single press', async () => {
+test('records a successful sandbox payment and opens the contract after a single press', async () => {
   RentalsService.getPaymentIntent.mockResolvedValue({ ...sepayIntent, paymentProvider: 'SANDBOX' });
-  RentalsService.continueToContract.mockResolvedValue({
+  RentalsService.settleSandboxPayment.mockResolvedValue({
     id: 'rental',
     status: 'AWAITING_SIGNATURE',
     contract: { id: 'contract' },
@@ -75,13 +75,13 @@ test('opens the sandbox contract after a single press', async () => {
   fireEvent.press(await screen.findByRole('button', { name: 'Kiểm tra thanh toán' }));
 
   await waitFor(() => expect(mockReplace).toHaveBeenCalledWith('/rental/rental/contract'));
-  expect(RentalsService.continueToContract).toHaveBeenCalledTimes(1);
-  expect(RentalsService.continueToContract).toHaveBeenCalledWith('rental');
+  expect(RentalsService.settleSandboxPayment).toHaveBeenCalledTimes(1);
+  expect(RentalsService.settleSandboxPayment).toHaveBeenCalledWith('rental');
 });
 
 test('keeps the current screen when contract preparation fails', async () => {
   RentalsService.getPaymentIntent.mockResolvedValue({ ...sepayIntent, paymentProvider: 'SANDBOX' });
-  RentalsService.continueToContract.mockRejectedValue(new Error('Không thể tạo hợp đồng'));
+  RentalsService.settleSandboxPayment.mockRejectedValue(new Error('Không thể ghi nhận thanh toán'));
   mountPayment();
 
   fireEvent.press(await screen.findByRole('button', { name: 'Kiểm tra thanh toán' }));
