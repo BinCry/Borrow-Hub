@@ -38,8 +38,8 @@ export default function PaymentScreen() {
   const remaining = intent?.expiresAt ? new Date(intent.expiresAt).getTime() - now : null;
   const expired = remaining !== null && remaining <= 0;
 
-  const sandboxPayment = useMutation({
-    mutationFn: () => RentalsService.settleSandboxPayment(id),
+  const continueMutation = useMutation({
+    mutationFn: () => RentalsService.continueToContract(id),
     onSuccess: (updated) => {
       queryClient.setQueryData(['rentals', 'detail', id], updated);
       void queryClient.invalidateQueries({ queryKey: ['rentals', 'list'] });
@@ -151,18 +151,18 @@ export default function PaymentScreen() {
               </Text>
             ) : null}
             {checkMessage ? <Text accessibilityRole="alert" className="mt-4 text-center text-text-secondary">{checkMessage}</Text> : null}
-            {sandboxPayment.isError ? (
+            {continueMutation.isError ? (
               <Text accessibilityRole="alert" className="mt-4 text-center text-danger">
-                {getApiErrorMessage(sandboxPayment.error, 'Không thể ghi nhận thanh toán. Vui lòng thử lại.')}
+                {getApiErrorMessage(continueMutation.error, 'Không thể chuyển sang ký hợp đồng. Vui lòng thử lại.')}
               </Text>
             ) : null}
             <TouchableOpacity
               accessibilityRole="button"
               className="mt-5 min-h-14 w-full flex-row items-center justify-center rounded-xl bg-primary px-4"
-              disabled={isChecking || sandboxPayment.isPending}
-              onPress={isSepay ? () => void checkPayment() : () => sandboxPayment.mutate()}
+              disabled={isChecking || continueMutation.isPending}
+              onPress={isSepay ? () => void checkPayment() : () => continueMutation.mutate()}
             >
-              {isChecking || sandboxPayment.isPending ? <ActivityIndicator color="white" /> : <RefreshCw size={18} color="white" />}
+              {isChecking || continueMutation.isPending ? <ActivityIndicator color="white" /> : <RefreshCw size={18} color="white" />}
               <Text className="ml-2 text-center font-bold text-white">Kiểm tra thanh toán</Text>
             </TouchableOpacity>
           </View>

@@ -14,7 +14,7 @@ jest.mock('expo-router', () => ({
 jest.mock('../src/services/rentals/rentals.service', () => ({
   RentalsService: {
     getPaymentIntent: jest.fn(),
-    settleSandboxPayment: jest.fn(),
+    continueToContract: jest.fn(),
   },
 }));
 
@@ -60,12 +60,12 @@ test('shows the rental QR and opens the contract only after SePay confirms payme
 
   fireEvent.press(screen.getByRole('button', { name: 'Kiểm tra thanh toán' }));
   await waitFor(() => expect(mockReplace).toHaveBeenCalledWith('/rental/rental/contract'));
-  expect(RentalsService.settleSandboxPayment).not.toHaveBeenCalled();
+  expect(RentalsService.continueToContract).not.toHaveBeenCalled();
 });
 
-test('records a successful sandbox payment and opens the contract after a single press', async () => {
+test('opens the sandbox contract after a single press', async () => {
   RentalsService.getPaymentIntent.mockResolvedValue({ ...sepayIntent, paymentProvider: 'SANDBOX' });
-  RentalsService.settleSandboxPayment.mockResolvedValue({
+  RentalsService.continueToContract.mockResolvedValue({
     id: 'rental',
     status: 'AWAITING_SIGNATURE',
     contract: { id: 'contract' },
@@ -75,13 +75,13 @@ test('records a successful sandbox payment and opens the contract after a single
   fireEvent.press(await screen.findByRole('button', { name: 'Kiểm tra thanh toán' }));
 
   await waitFor(() => expect(mockReplace).toHaveBeenCalledWith('/rental/rental/contract'));
-  expect(RentalsService.settleSandboxPayment).toHaveBeenCalledTimes(1);
-  expect(RentalsService.settleSandboxPayment).toHaveBeenCalledWith('rental');
+  expect(RentalsService.continueToContract).toHaveBeenCalledTimes(1);
+  expect(RentalsService.continueToContract).toHaveBeenCalledWith('rental');
 });
 
 test('keeps the current screen when contract preparation fails', async () => {
   RentalsService.getPaymentIntent.mockResolvedValue({ ...sepayIntent, paymentProvider: 'SANDBOX' });
-  RentalsService.settleSandboxPayment.mockRejectedValue(new Error('Không thể ghi nhận thanh toán'));
+  RentalsService.continueToContract.mockRejectedValue(new Error('Không thể tạo hợp đồng'));
   mountPayment();
 
   fireEvent.press(await screen.findByRole('button', { name: 'Kiểm tra thanh toán' }));
