@@ -1,22 +1,42 @@
-import { useMutation, useQueryClient } from '@tanstack/react-query';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { Image } from 'expo-image';
 import { useLocalSearchParams, useRouter } from 'expo-router';
-import { ChevronLeft, FileSignature } from 'lucide-react-native';
-import { ActivityIndicator, Text, TouchableOpacity, View } from 'react-native';
+import { ChevronLeft, CreditCard, RefreshCw } from 'lucide-react-native';
+import { useEffect, useState } from 'react';
+import { ActivityIndicator, ScrollView, Text, TouchableOpacity, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { useRental } from '../../../hooks/useRentals';
 import { RentalsService } from '../../../services/rentals/rentals.service';
 import { colors } from '../../../theme/colors';
 import { getApiErrorMessage } from '../../../utils/apiError';
+
+const currencyFormatter = new Intl.NumberFormat('vi-VN', { style: 'currency', currency: 'VND' });
+
+function formatRemaining(milliseconds: number) {
+  const seconds = Math.max(0, Math.floor(milliseconds / 1_000));
+  return `${String(Math.floor(seconds / 60)).padStart(2, '0')}:${String(seconds % 60).padStart(2, '0')}`;
+}
 
 export default function PaymentScreen() {
   const { id = '' } = useLocalSearchParams<{ id: string }>();
   const router = useRouter();
   const queryClient = useQueryClient();
-  const rentalQuery = useRental(id);
-  const rental = rentalQuery.data;
   const contractRoute = `/rental/${id}/contract` as const;
-  const hasContract = rental?.status === 'AWAITING_SIGNATURE' && Boolean(rental.contract);
-  const canContinue = rental?.status === 'AWAITING_PAYMENT';
+  const [now, setNow] = useState(Date.now);
+  const [isChecking, setIsChecking] = useState(false);
+  const [checkMessage, setCheckMessage] = useState<string>();
+  const [failedQrUrl, setFailedQrUrl] = useState<string>();
+  const intentQuery = useQuery({
+    queryKey: ['rentals', 'payment-intent', id],
+    queryFn: () => RentalsService.getPaymentIntent(id),
+    enabled: Boolean(id),
+    refetchInterval: (query) =>
+      query.state.data?.paymentProvider === 'SEPAY' && query.state.data.isPayable ? 5_000 : false,
+  });
+  const intent = intentQuery.data;
+  const isSepay = intent?.paymentProvider === 'SEPAY';
+  const isReadyToSign = intent?.status === 'AWAITING_SIGNATURE';
+  const remaining = intent?.expiresAt ? new Date(intent.expiresAt).getTime() - now : null;
+  const expired = remaining !== null && remaining <= 0;
 
   const continueMutation = useMutation({
     mutationFn: () => RentalsService.continueToContract(id),
@@ -26,6 +46,34 @@ export default function PaymentScreen() {
       router.replace(contractRoute);
     },
   });
+
+  useEffect(() => {
+    if (!intent?.isPayable) return;
+    const timer = setInterval(() => setNow(Date.now()), 1_000);
+    return () => clearInterval(timer);
+  }, [intent?.isPayable]);
+
+  useEffect(() => {
+    if (!isReadyToSign) return;
+    void queryClient.invalidateQueries({ queryKey: ['rentals', 'detail', id] });
+    void queryClient.invalidateQueries({ queryKey: ['rentals', 'list'] });
+    router.replace(contractRoute);
+  }, [contractRoute, id, isReadyToSign, queryClient, router]);
+
+  const checkPayment = async () => {
+    setIsChecking(true);
+    setCheckMessage(undefined);
+    try {
+      const result = await intentQuery.refetch();
+      if (result.isError) {
+        setCheckMessage(getApiErrorMessage(result.error, 'Không thể kiểm tra thanh toán. Vui lòng thử lại.'));
+      } else if (result.data?.isPayable) {
+        setCheckMessage('Chưa nhận được giao dịch. Trạng thái sẽ tự cập nhật khi SePay xác nhận.');
+      }
+    } finally {
+      setIsChecking(false);
+    }
+  };
 
   return (
     <SafeAreaView className="flex-1 bg-background" edges={['top', 'bottom']}>
@@ -38,56 +86,88 @@ export default function PaymentScreen() {
           <ChevronLeft size={28} color={colors.text.primary} />
         </TouchableOpacity>
         <Text className="flex-1 text-center text-lg font-bold text-text-primary">
-          Chuẩn bị hợp đồng
+          Thanh toán
         </Text>
         <View className="w-11" />
       </View>
 
-      <View className="flex-1 items-center justify-center px-6">
-        {rentalQuery.isLoading ? (
+      {intentQuery.isLoading || isReadyToSign ? (
+        <View className="flex-1 items-center justify-center">
           <ActivityIndicator size="large" color={colors.primary.DEFAULT} />
-        ) : rentalQuery.isError ? (
-          <>
-            <Text className="text-center font-bold text-text-primary">Không thể tải đơn thuê</Text>
-            <TouchableOpacity className="mt-4 p-3" onPress={() => void rentalQuery.refetch()}>
-              <Text className="font-bold text-primary">Thử lại</Text>
-            </TouchableOpacity>
-          </>
-        ) : (
-          <View className="w-full max-w-sm items-center rounded-2xl border border-border bg-surface p-6">
-            <FileSignature size={44} color={colors.primary.DEFAULT} />
-            <Text className="mt-4 text-center text-lg font-extrabold text-text-primary">
-              {hasContract ? 'Hợp đồng đã sẵn sàng' : canContinue ? 'Ký hợp đồng trước' : 'Đơn không thể chuyển sang ký'}
+        </View>
+      ) : !intent || !intent.isPayable || expired ? (
+        <View className="flex-1 items-center justify-center px-6">
+          <CreditCard size={48} color={colors.text.muted} />
+          <Text className="mt-4 text-center text-lg font-bold text-text-primary">
+            {expired ? 'Phiên thanh toán đã hết hạn' : intent ? 'Đơn không còn chờ thanh toán' : 'Không thể tạo yêu cầu thanh toán'}
+          </Text>
+          {!intent && intentQuery.error ? (
+            <Text className="mt-2 text-center text-text-secondary">
+              {getApiErrorMessage(intentQuery.error, 'Vui lòng kiểm tra kết nối và thử lại.')}
             </Text>
-            {canContinue ? (
-              <Text className="mt-2 text-center leading-6 text-text-secondary">
-                Bấm Kiểm tra thanh toán để sang ký hợp đồng. Đơn vẫn giữ nguyên giá trị và ở trạng thái chưa thu tiền.
+          ) : null}
+          <TouchableOpacity
+            accessibilityRole="button"
+            className="mt-5 min-h-12 items-center justify-center rounded-xl bg-primary px-6"
+            onPress={intent ? () => router.back() : () => void intentQuery.refetch()}
+          >
+            <Text className="font-bold text-white">{intent ? 'Về chi tiết đơn thuê' : 'Thử lại'}</Text>
+          </TouchableOpacity>
+        </View>
+      ) : (
+        <ScrollView className="flex-1" contentContainerStyle={{ padding: 20, paddingBottom: 36 }}>
+          <View className="mx-auto w-full max-w-md">
+            <Text className="text-center text-sm text-text-secondary">Số tiền cần thanh toán</Text>
+            <Text className="mt-2 text-center text-3xl font-extrabold text-primary">
+              {currencyFormatter.format(intent.amountDue)}
+            </Text>
+            {isSepay ? (
+              <>
+                {intent.qrUrl && intent.qrUrl !== failedQrUrl ? (
+                  <View className="mt-5 overflow-hidden rounded-2xl border border-border bg-white p-2">
+                    <Image
+                      accessible
+                      accessibilityLabel="Mã QR SePay"
+                      source={{ uri: intent.qrUrl }}
+                      style={{ width: '100%', aspectRatio: 1 }}
+                      contentFit="contain"
+                      onError={() => setFailedQrUrl(intent.qrUrl)}
+                    />
+                  </View>
+                ) : null}
+                {intent.bankAccount && intent.paymentCode ? (
+                  <View className="mt-4 gap-1 rounded-xl border border-border bg-surface p-4">
+                    <Text className="font-semibold text-text-primary">Thông tin chuyển khoản</Text>
+                    <Text selectable className="text-text-secondary">{intent.bankAccount.bankName} · {intent.bankAccount.accountName}</Text>
+                    <Text selectable className="text-text-primary">Số tài khoản {intent.bankAccount.accountNumber}</Text>
+                    <Text selectable className="font-semibold text-text-primary">Nội dung {intent.paymentCode}</Text>
+                  </View>
+                ) : null}
+              </>
+            ) : null}
+            {remaining !== null ? (
+              <Text className="mt-4 text-center text-sm text-text-secondary">
+                Thời gian còn lại {formatRemaining(remaining)}
               </Text>
             ) : null}
+            {checkMessage ? <Text accessibilityRole="alert" className="mt-4 text-center text-text-secondary">{checkMessage}</Text> : null}
             {continueMutation.isError ? (
               <Text accessibilityRole="alert" className="mt-4 text-center text-danger">
                 {getApiErrorMessage(continueMutation.error, 'Không thể chuyển sang ký hợp đồng. Vui lòng thử lại.')}
               </Text>
             ) : null}
-            {canContinue || hasContract ? (
-              <TouchableOpacity
-                accessibilityRole="button"
-                className="mt-6 min-h-12 w-full items-center justify-center rounded-xl bg-primary px-4"
-                disabled={continueMutation.isPending}
-                onPress={() => hasContract ? router.replace(contractRoute) : continueMutation.mutate()}
-              >
-                {continueMutation.isPending ? (
-                  <ActivityIndicator color="white" />
-                ) : (
-                  <Text className="font-bold text-white">
-                    {hasContract ? 'Xem hợp đồng' : 'Kiểm tra thanh toán'}
-                  </Text>
-                )}
-              </TouchableOpacity>
-            ) : null}
+            <TouchableOpacity
+              accessibilityRole="button"
+              className="mt-5 min-h-14 w-full flex-row items-center justify-center rounded-xl bg-primary px-4"
+              disabled={isChecking || continueMutation.isPending}
+              onPress={isSepay ? () => void checkPayment() : () => continueMutation.mutate()}
+            >
+              {isChecking || continueMutation.isPending ? <ActivityIndicator color="white" /> : <RefreshCw size={18} color="white" />}
+              <Text className="ml-2 text-center font-bold text-white">Kiểm tra thanh toán</Text>
+            </TouchableOpacity>
           </View>
-        )}
-      </View>
+        </ScrollView>
+      )}
     </SafeAreaView>
   );
 }

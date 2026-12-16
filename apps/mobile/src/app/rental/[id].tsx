@@ -275,7 +275,7 @@ export default function RentalDetailScreen() {
             />
           ) : rental.status === 'AWAITING_PAYMENT' && isRenter ? (
             <ActionButton
-              label="Chuẩn bị hợp đồng"
+              label="Thanh toán ngay"
               icon={CreditCard}
               tone="primary"
               disabled={false}

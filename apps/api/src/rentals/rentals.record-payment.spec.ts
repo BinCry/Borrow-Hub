@@ -171,7 +171,6 @@ describe('RentalsService recordPayment', () => {
   it.each([
     { environment: 'development', demoEnabled: false, status: 'UNPAID' },
     { environment: 'development', demoEnabled: true, status: 'SIMULATED_PAID' },
-    { environment: 'production', demoEnabled: true, status: 'UNPAID' },
   ])('creates a deferred contract with $status in $environment (demo: $demoEnabled)', async ({ environment, demoEnabled, status }) => {
     configService.get.mockImplementation((key: string) => {
       if (key === 'NODE_ENV') return environment;
@@ -204,6 +203,19 @@ describe('RentalsService recordPayment', () => {
     expect(prisma.payment.create).not.toHaveBeenCalled();
     expect(prisma.payment.update).not.toHaveBeenCalled();
     expect(prisma.payout.upsert).not.toHaveBeenCalled();
+  });
+
+  it.each(['development', 'production'])('requires online payment for a SePay rental in %s', async (environment) => {
+    configService.get.mockImplementation((key: string) => {
+      if (key === 'NODE_ENV') return environment;
+      if (key === 'SEPAY_ENABLED') return true;
+      return undefined;
+    });
+
+    await expect(service.continueToContract(rental.id, renterUser)).rejects.toThrow(
+      'Đơn thuê cần thanh toán qua SePay trước khi ký hợp đồng.',
+    );
+    expect(prisma.rentalContract.upsert).not.toHaveBeenCalled();
   });
 
   it('does not recreate a contract when the renter retries after skipping payment', async () => {

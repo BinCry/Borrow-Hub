@@ -750,6 +750,12 @@ export class RentalsService {
   }
 
   async continueToContract(rentalId: string, currentUser: AuthenticatedUser) {
+    if (
+      this.configService?.get<string>('NODE_ENV') === 'production' ||
+      this.getConfiguredPaymentProvider() !== PaymentProvider.SANDBOX
+    ) {
+      throw new ForbiddenException('Đơn thuê cần thanh toán qua SePay trước khi ký hợp đồng.');
+    }
     const rental = await this.findAccessibleRental(rentalId, currentUser);
     this.assertRenter(rental.renterId, currentUser);
     const paymentWindowMs = await this.getPaymentWindowMs();
